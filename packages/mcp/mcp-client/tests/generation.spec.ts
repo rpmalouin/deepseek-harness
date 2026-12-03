@@ -1,5 +1,6 @@
 /** Real SDK cancellation and caller-owned connection budgets. */
 
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -8,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { startConnection, resolveReconnectPolicy } from '../src/connection.ts'
 import { probeServer } from '../src/probe.ts'
 import { McpGeneration } from '../src/generation.ts'
@@ -26,8 +28,10 @@ const config: Config = {
 it('unregisters tools when disposal interrupts the registration result', async () => {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  ctx.tools.setRoot(new NativeToolRegistry())
   const server = new McpServer({ name: 'fixture', version: '1' })
   server.registerTool('ping', { inputSchema: z.object({}) }, async () => ({ content: [] }))
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -51,7 +55,7 @@ it('unregisters tools when disposal interrupts the registration result', async (
   await disposed.promise
   expect(spy).toHaveBeenCalledOnce()
   expect(status.closure()).toEqual({ closeConfirmed: true })
-  expect(ctx.tools.schemas()).toEqual([])
+  expect(ctx.tools.getAll()).toEqual([])
 })
 
 it.each([false, true])('uses the probe budget independently of startupTimeoutMs (expires: %s)', async (expires) => {

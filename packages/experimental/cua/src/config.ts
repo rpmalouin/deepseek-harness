@@ -1,14 +1,14 @@
 /** Schemastery fields for platform-specific native CUA configuration. */
 import Schema from '@deepseek-ai/schemastery'
 import NodePtcRuntime, { type Config as NodeRuntimeConfig } from '@deepseek-ai/dsh-ptc-runtime-node'
-import { RunCodeConfig } from '@deepseek-ai/dsh-tool-executor-ptc/run-code'
+import { PtcToolRegistry, type Config as PtcToolRegistryConfig } from '@deepseek-ai/dsh-tool-registry-ptc'
 
 /** Resource bounds for the dedicated CUA program runtime and its nested tool calls. */
 export interface CuaStandaloneRunCodeConfig {
   /** Node limits and launch settings; setting executionMode or scriptPersistence is rejected. */
   runtime: Omit<NodeRuntimeConfig, 'executionMode' | 'scriptPersistence'>
   /** Timeout-scaled tool-call allowance and maximum concurrent subcalls. */
-  executor: RunCodeConfig
+  executor: PtcToolRegistryConfig
 }
 
 const runtimeFields: Record<string, Schema> = {
@@ -17,17 +17,17 @@ const runtimeFields: Record<string, Schema> = {
   scriptPersistence: Schema.never().hidden(),
 }
 
-/** Validate CUA program limits with the shared Node and executor defaults. */
+/** Validate CUA program limits with the shared Node runtime and PTC registry defaults. */
 export const CuaStandaloneRunCodeConfig: Schema<Partial<CuaStandaloneRunCodeConfig>, CuaStandaloneRunCodeConfig> = Schema.object({
   runtime: Schema.object(runtimeFields).default({}),
-  executor: RunCodeConfig.default({}),
+  executor: PtcToolRegistry.Config.default({}),
 })
 
 /** Fixed request-image target for screenshots when no model route selects one. */
 export interface CuaScreenshotTargetConfig {
-  /** Exact long-edge pixel target; a source at or below it keeps its size. */
+  /** Maximum long edge in pixels; byte-limit enforcement may reduce it further. */
   longEdge: number
-  /** Encoded-byte target before Base64 expansion; the smallest quality-ladder output is kept when no quality fits. */
+  /** Hard encoded-byte limit before Base64 expansion; oversized screenshots are reduced further. */
   maxBytes: number
 }
 
@@ -39,13 +39,14 @@ export const CuaScreenshotTargetConfig: Schema<CuaScreenshotTargetConfig> = Sche
 
 /** Shared configuration fields extended by native platform providers. */
 export const CuaConfigFields = {
-  requireSystemPointerApproval: Schema.boolean().default(true),
+  requireSystemInputApproval: Schema.boolean().default(true),
   agentPreset: Schema.union([Schema.string().min(1), Schema.const(false)]).default('ptc'),
   standaloneRunCode: CuaStandaloneRunCodeConfig.default({}),
   screenshotTarget: Schema.union([CuaScreenshotTargetConfig, Schema.const(undefined)]),
   allowedApps: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-f0-9]{64}$/).required(),
     name: Schema.string().required(), executablePath: Schema.string().min(1),
+    iconPath: Schema.string().min(1),
   })).default([]),
   helperPath: Schema.string(),
   buildTimeoutMs: Schema.number().step(1).min(1).max(2 ** 31 - 1).default(300_000),

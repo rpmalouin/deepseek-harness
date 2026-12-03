@@ -5,7 +5,7 @@
  * which keys exist, what each register call must pass, what the component
  * receives, who already occupies the seat, and when the seat exists at all —
  * is decided at compile time by the shipped web bundle. This generator reads
- * those facts lexically (no type-checker program) and emits them as a data
+ * those facts from source and emits them as a data
  * module inside `tool-cordis`, so the host-side toolset teaches the browser
  * surface without importing a single client runtime module.
  *
@@ -48,9 +48,11 @@ const MAX_DECL_CHARS = 1200
  * share that hands down a subsystem instead of a share, and prose that grew
  * into a manual. Every report also lists one line per standard prop seat of its
  * scope, so the widest Session-scope slot (`tool.call.toolview`, with the
- * global and Session access seats and one occupant line per keyed tool view) sets the current 127.
+ * global, document, theme, and Session access seats and one occupant line per keyed tool view) sets the current 137. Three of
+ * those occupant lines are the Office rows registered under the earlier `office_*` tool names, which keep calls
+ * recorded before the rename readable.
  */
-const MAX_ENTRY_LINES = 127
+const MAX_ENTRY_LINES = 137
 
 /** One register-call option as the catalog teaches it. */
 interface OptionDoc {
@@ -62,7 +64,7 @@ interface OptionDoc {
 
 /**
  * Register options per cardinality, curated from `KindOptions` in
- * `packages/client/ui-slots/src/index.ts` — the authority for what a register
+ * `packages/client/ui-slots/src/client/index.ts` — the authority for what a register
  * call may pass. Curated rather than projected because the authority is a
  * conditional type keyed on the slot's kind: it has no per-kind declaration a
  * lexical scan could read, and its own JSDoc addresses the compiler, not a

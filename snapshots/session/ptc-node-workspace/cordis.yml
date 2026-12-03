@@ -22,10 +22,10 @@
   config:
     maxBytes: 65536
 
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
 
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 
 # The runtime mounts after the executor, which waits for its required service.
@@ -35,6 +35,9 @@
 - insert:
     - id: ptc-runtime-late
       name: '@deepseek-ai/dsh-ptc-runtime-node'
+      # Recorded programs are async function bodies.
+      config:
+        executionMode: per-call
 
 - id: system-prompt
   name: '@deepseek-ai/dsh-system-prompt'

@@ -1,7 +1,7 @@
 /** Real attachments, filesystem recovery, Node PTC, and DeepSeek image request bytes without a desktop or API key. */
 import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,14 +53,14 @@ async function setup(mode: 'native' | 'ptc' = 'native', maxInlineTokens = CAP) {
   onTestFinished(async () => {
     try { await ctx.fiber.dispose() } finally { await rm(root, { recursive: true, force: true }) }
   })
+  await ctx.plugin(SessionProjections)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(mode === 'ptc' ? PtcToolExecutor : NativeToolExecutor)
+  await ctx.plugin(mode === 'ptc' ? PtcToolRegistry : NativeToolRegistry)
   await ctx.plugin(FileSystem, { cwd: root })
   await ctx.plugin(LocalAttachments, { dshHome: join(root, 'home') })
   await ctx.plugin(ToolFs)
   await ctx.plugin(LocalSpillStore, { root: join(root, 'spill'), cleanupPeriodDays: 0 })
-  await ctx.plugin(SessionProjections)
   await ctx.plugin(SessionStore)
   await ctx.plugin(LlmRuntime)
   const access = (ref: ImageAttachmentRef) => resolveImageAttachmentAccess(
@@ -133,7 +133,7 @@ describe('multimodal recovery through real providers', () => {
     await ctx.plugin(Subprocess)
     await ctx.plugin(Sandbox, {})
     await ctx.plugin(SandboxPolicy, { mode: 'danger-full-access' })
-    await ctx.plugin(NodeRuntime)
+    await ctx.plugin(NodeRuntime, { executionMode: 'per-call' })
     await writeFile(join(root, 'large.png'), green)
     const result = await execute('run_code', {
       code: `try {
@@ -216,7 +216,7 @@ describe('multimodal recovery through real providers', () => {
     await ctx.plugin(Subprocess)
     await ctx.plugin(Sandbox, {})
     await ctx.plugin(SandboxPolicy, { mode: 'danger-full-access' })
-    await ctx.plugin(NodeRuntime)
+    await ctx.plugin(NodeRuntime, { executionMode: 'per-call' })
     if (mode === 'parallel') {
       const overlap = Promise.withResolvers<undefined>()
       onTestFinished(() => { overlap.resolve(undefined) })

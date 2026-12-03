@@ -75,8 +75,8 @@ export class CuaAccess extends TypertRemoteService {
   }
 
   /**
-   * Read fresh stored application decisions without issuing a native request.
-   * @returns Saved grants, refused applications and durable-storage availability.
+   * Read current saved decisions without waiting for native discovery, system checks, or icons.
+   * @returns Current grants, refusals, and durable-storage availability.
    */
   @Remote
   applications(): Promise<CuaApplicationState> { return this.policy.status() }
@@ -92,13 +92,13 @@ export class CuaAccess extends TypertRemoteService {
 
   /**
    * Load presentation icons separately from application decisions.
-   * @returns Optional native PNG icons keyed by executable path; applications without paths are skipped.
+   * @returns Optional native PNG icons keyed by saved icon target or executable path; applications without either are skipped.
    */
   @Remote
   async applicationIcons(): Promise<Record<string, string>> {
     const state = await this.policy.status()
     const paths = [...new Set([...state.allowedApps, ...state.blockedApps]
-      .flatMap(app => app.executablePath === undefined ? [] : [app.executablePath]))]
+      .flatMap(app => app.iconPath !== undefined ? [app.iconPath] : app.executablePath === undefined ? [] : [app.executablePath]))]
     return paths.length === 0 ? {} : z.record(z.string(), ApplicationIcon).parse(await this.control('applicationIcons', { paths }))
   }
 
@@ -149,7 +149,7 @@ export class CuaAccess extends TypertRemoteService {
  * @param options Native transport and profile persistence.
  * @returns Consent selection, guarded dispatch, and task cleanup capabilities.
  */
-export function installCuaAccess(ctx: Context, options: ControlOptions): Pick<ApplicationAccess, 'select' | 'run' | 'forget' | 'dispose'> {
+export function installCuaAccess(ctx: Context, options: ControlOptions): Pick<ApplicationAccess, 'select' | 'run' | 'readCached' | 'forget' | 'dispose'> {
   const policy = new ApplicationAccess(ctx, options)
   const lifetime = new AbortController()
   let client: NativeClient | undefined
@@ -176,5 +176,6 @@ export function installCuaAccess(ctx: Context, options: ControlOptions): Pick<Ap
     await client?.dispose()
   }, 'cua-access.dispose')
   new CuaAccess(ctx, policy, control, options.permissionParameters)
-  return { select: policy.select.bind(policy), run: policy.run.bind(policy), forget: policy.forget.bind(policy), dispose }
+  return { select: policy.select.bind(policy), run: policy.run.bind(policy), readCached: policy.readCached.bind(policy),
+    forget: policy.forget.bind(policy), dispose }
 }

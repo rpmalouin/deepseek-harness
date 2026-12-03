@@ -24,6 +24,8 @@ describe('web snapshot: standalone string editor through PTC', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold({
       developerTools: true,
+      // The recorded program is an async function body.
+      ptcExecutionMode: 'per-call',
       extraOverlayPath: [
         fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)),
         fileURLToPath(new URL('./standalone-string-editor.overlay.yml', import.meta.url)),
@@ -32,7 +34,7 @@ describe('web snapshot: standalone string editor through PTC', () => {
       compareReplaySession: true,
       ...(MODE === 'record' ? {} : { replayFixture: FIXTURE }),
     })
-    expect(scaffold.ctx.tools.schemas().some(tool => tool.name === 'str_replace_editor')).toBe(true)
+    expect(scaffold.ctx.tools.getAll().some(tool => tool.name === 'str_replace_editor')).toBe(true)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)

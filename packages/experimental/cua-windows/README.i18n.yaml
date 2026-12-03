@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/cua-windows/README.md
 /:
-  en: d66919d08b144c72
-  zh: 08566047a1f34c68
+  en: de349e7dc6e661fa
+  zh: 3eb8e9dc9ea4d5b7
 /deepseek-ai-dsh-cua-windows:
   en: a1211ae1bdb841b5
   zh: 47b1b00b712658c5
@@ -21,14 +21,17 @@
   en: 13ff5154e3ed57cf
   zh: b6a976028b104068
 /deepseek-ai-dsh-cua-windows/interface-semantics/application-discovery:
-  en: 50a841cef8bc070c
-  zh: 3f4bdedd4cb64cd0
+  en: 86d55776fdb1ae59
+  zh: e78c8dec693a829a
 /deepseek-ai-dsh-cua-windows/interface-semantics/application-and-window-selection:
-  en: ea1d0bc4fd95bec1
-  zh: 242e07a4d73ac771
+  en: d2119bf3afd44705
+  zh: c63e8c1466515a92
+/deepseek-ai-dsh-cua-windows/interface-semantics/permission-attributes:
+  en: 9bfd0de38ced33ac
+  zh: 21234b323583acda
 /deepseek-ai-dsh-cua-windows/interaction-rules:
-  en: f482aa2488612eff
-  zh: c821c006a36e8f27
+  en: cf2de5ea4584e508
+  zh: 9e589b0b6d43189a
 /deepseek-ai-dsh-cua-windows/model-experience:
   en: 215e7ba838619b7b
   zh: a311da3843709f90
@@ -36,8 +39,8 @@
   en: 38b3250d6ae0f3d6
   zh: 33d056c416e11d75
 /deepseek-ai-dsh-cua-windows/model-experience/explicit-application-and-window-operations/what-the-model-sees:
-  en: 8445a0a43022223e
-  zh: 48d5a3c726bc4bb6
+  en: 8949441c259efd34
+  zh: 5526a527eb02a0ac
 /deepseek-ai-dsh-cua-windows/model-experience/explicit-application-and-window-operations/token-effect:
   en: 39eebd53ee226af7
   zh: ba7b352cf1e23c3c
@@ -45,8 +48,8 @@
   en: db3e2957041fafbb
   zh: 34f953887dff37f7
 /deepseek-ai-dsh-cua-windows/known-limitations-and-deferred-work:
-  en: 93e47def8054cd3f
-  zh: 20c19872c775ea98
+  en: 40810482de48b265
+  zh: 44cb5659f1ead6b7
 /deepseek-ai-dsh-cua-windows/known-limitations-and-deferred-work/dev-note:
   en: 0a1253c6f7b5e8b9
   zh: 9f56528562c7c914

@@ -28,8 +28,8 @@ const ROOT_LEVEL: DirLevel = {
   truncated: false,
 }
 const SRC_LEVEL: DirLevel = { entries: [{ name: 'a.ts', type: 'file', size: 1 }, { name: 'b.ts', type: 'file', size: 1 }], truncated: false }
-const A = sessionFileAddress(SESSION, 'src/a.ts')
-const B = sessionFileAddress(SESSION, 'src/b.ts')
+const A = sessionFileAddress(SESSION, `${ROOT}/src/a.ts`)
+const B = sessionFileAddress(SESSION, `${ROOT}/src/b.ts`)
 
 // jsdom lays nothing out and has no scrolling into view; the spec records the request.
 beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
@@ -687,6 +687,18 @@ describe('FileNavigator beside a preview', () => {
     fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(h.view.container.querySelector('[data-files-navigator]')).not.toBeNull()
     expect(h.instance.getSnapshot().byPane[PANE]?.open).toBe(true)
+  })
+
+  it('closes on Escape in the row when its plugin runs in another window than the page, as a script-isolated plugin does', async () => {
+    const h = mountNavigator(A)
+    act(() => { h.instance.actions.shown(PANE, true) })
+    await act(() => h.script.watches.ready(ROOT))
+    const frame = document.body.appendChild(document.createElement('iframe'))
+    onTestFinished(() => { frame.remove(); vi.unstubAllGlobals() })
+    // The plugin's own `Node` belongs to its window; the row's nodes belong to the page.
+    vi.stubGlobal('Node', Reflect.get(frame.contentWindow!, 'Node'))
+    act(() => { fireEvent.keyDown(h.view.container.querySelector('[data-test-row]')!, { key: 'Escape' }) })
+    expect(h.instance.getSnapshot().byPane[PANE]?.open).toBe(false)
   })
 
   it('lists files no tab type can open without opening them, and opens them once one can', async () => {

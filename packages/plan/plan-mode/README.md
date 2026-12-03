@@ -45,7 +45,7 @@ The only required configuration is the guidance text the agent follows while pla
 
 | Field | Default | Meaning |
 |---|---|---|
-| `section` | required | Guidance rendered as the `plan:policy` prompt section while plan mode is active |
+| `section` | required | Conditional `plan:policy` guidance retained after the first plan-mode entry |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-plan-mode) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -90,7 +90,7 @@ The command child activates only when a commands service is composed. It maps ba
 
 ### The exit tool
 
-`exit_plan_mode` is disclosed progressively: it is admitted from the first step whose selected plan state is active and stays admitted for the rest of the Session, so entering plan mode the first time adds it together with the guidance, and later transitions change only the guidance; Native and PTC execution use the same admitted set. A call while plan mode is not committed fails with `PlanModeError` `PLAN_NOT_ACTIVE`, and a plan without a leading `#` heading fails with `ToolArgsError` before review. An approved review records a silent pending exit that the next accepted in-turn pre-step appends, keeping plan guidance for the rest of the current tool batch. Without a user-questions channel (`ToolContextUnavailableError`), or after a service reload while the review is pending (`PLAN_REVIEW_INTERRUPTED`), the call fails closed and `/plan off` remains the manual escape. [`src/error.ts`](src/error.ts) lists the `PlanModeError` codes.
+`exit_plan_mode` is disclosed progressively: the service registers it in an `AgentToolRegistry` and adds it for an Agent once the Agent's selected plan state is active or its Session has entered plan mode, so entering plan mode the first time adds it together with the guidance, and later transitions change only the guidance; cancelling a first entry before it is appended removes it again. The service updates an Agent's tools on Agent creation, on `set()`, at the step-start append, after an approved exit, and on `agent-preset/selected` when a blank Session's preset change moves the Agent into the service's preset, and it updates the Agents that exist when it loads. Native and PTC execution use the same tools. A call while plan mode is not committed fails with `PlanModeError` `PLAN_NOT_ACTIVE`, and a plan without a leading `#` heading fails with `ToolArgsError` before review. An approved review records a silent pending exit that the next accepted in-turn pre-step appends, keeping plan guidance for the rest of the current tool batch. Without a user-questions channel (`ToolContextUnavailableError`), or after a service reload while the review is pending (`PLAN_REVIEW_INTERRUPTED`), the call fails closed and `/plan off` remains the manual escape. [`src/error.ts`](src/error.ts) lists the `PlanModeError` codes.
 
 ### Session projection unit
 
@@ -133,7 +133,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 #### What the model sees
 
-While plan mode is active, the model sees the deployment's exact `section` text at first-party prompt order 500; inactive mode contributes no text.
+The first entry introduces `plan:policy`: a conditional introduction followed by the configured `section` text. The policy remains registered after exit. A separate `plan:status` states whether plan mode is active; exit and reentry change only this status. After compaction, the service restores the policy and current status together.
 
 ##### Configuration example
 
@@ -143,25 +143,25 @@ You are in plan mode. Explore and design before presenting the complete plan thr
 
 #### Token effect
 
-Inactive mode adds no tokens; active mode adds the configured section to every request.
+Before first entry, plan mode contributes no text. Afterwards, the policy stays in history; each transition adds only a short status notice. Compaction introduces the retained policy and current status once.
 
 #### KV Cache effect
 
-The section is stable within plan mode, but entering or leaving changes the system prompt from first-party order 500 onward.
+Mode transitions append status without changing the earlier instruction prefix. The first entry also appends the policy. Provider cache reuse depends on the adapter’s representation.
 
 ### Human command
 
 #### What the model sees
 
-`/plan`, `/plan off`, and their terminal results stay outside model history. A non-empty suffix other than the exact `off` argument becomes one user message through `agent.steer()` after plan mode is selected: admitted image and file blocks in selection order, then the trimmed text block. Bare `/plan` with admitted attachments steers one user message containing only those blocks. An active `/plan off` selection contributes the standard logged user-switch notice only when the last request header described plan mode; cancelling a pending entry contributes none because no request observed it.
+`/plan`, `/plan off`, and their terminal results stay outside model history. A non-empty suffix other than the exact `off` argument becomes one user message through `agent.steer()` after plan mode is selected: admitted image and file blocks in selection order, then the trimmed text block. Bare `/plan` with admitted attachments steers one user message containing only those blocks. Every committed user-selected mode transition adds a logged user-switch notice, including entry before the first request. No-op selections and pending switches cancelled before commitment add none. An approved exit tool result explains its transition without an extra notice.
 
 #### Token effect
 
-The optional message costs the same history tokens as submitting that content separately. Bare `/plan` without attachments and `/plan off` add none; bare `/plan` with attachments has the normal image and file-handle cost. A narrated active exit adds the small retained switch notice.
+The optional message costs the same history tokens as submitting that content separately. Each committed user-selected transition adds a short retained notice; attachments have their normal image and file-handle cost.
 
 #### KV Cache effect
 
-The user block is append-only conversation growth. Entering or leaving plan mode changes the earlier policy section; a narrated exit notice is appended after the reusable request prefix.
+User content and switch notices append after the existing conversation prefix. Mode transitions append system status updates without rewriting the retained policy.
 
 ### Exit tool schema and review exchange
 
@@ -171,7 +171,7 @@ The [`exit_plan_mode` schema](../../../docs/tool-catalog.md#deepseek-aidsh-plan-
 
 #### Token effect
 
-The schema is paid from the first entry on, according to ToolRuntime mode, and each plan argument and review result remains in conversation history.
+The schema is paid from the first entry on, as a direct schema under a native root or an SDK binding under a PTC root, and each plan argument and review result remains in conversation history.
 
 #### KV Cache effect
 

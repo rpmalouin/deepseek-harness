@@ -702,6 +702,22 @@ describe('LlmRuntime', () => {
     }])
   })
 
+  it('reports catalog membership only for listed models of registered providers', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    ctx.llm.registerAdapter(['catalog'], new CatalogAdapter({ id: 'catalog', name: 'Catalog' }, [
+      { provider: 'catalog', id: 'fast', name: 'Fast' },
+    ]))
+    await expect(ctx.llm.isModelInCatalog('catalog', 'fast')).resolves.toBe(true)
+    await expect(ctx.llm.isModelInCatalog('catalog', 'unlisted')).resolves.toBe(false)
+    await expect(ctx.llm.isModelInCatalog('missing', 'fast')).resolves.toBe(false)
+    const failing = new CatalogAdapter({ id: 'failing', name: 'Failing' }, [])
+    const failure = new Error('catalog unavailable')
+    failing.listModels = () => Promise.reject(failure)
+    ctx.llm.registerAdapter(['failing'], failing)
+    await expect(ctx.llm.isModelInCatalog('failing', 'fast')).rejects.toBe(failure)
+  })
+
   it('detaches advertised model badges, including their translations', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
@@ -1717,12 +1733,16 @@ it('delegates image coordinate projections and preserves images for adapters wit
   try {
     const image = { attachmentId: brandString<AttachmentId>('sha256:' + 'a'.repeat(64)), mediaType: 'image/png' as const, bytes: 200, width: 640, height: 480 }
     ctx.llm.registerAdapter(['identity'], new ScriptedAdapter([]))
-    expect(ctx.llm.imageRequestTarget('identity', 'vision', image)).toEqual({ width: 640, height: 480, maxBytes: 200 })
+    expect(ctx.llm.imageRequestTarget('identity', 'vision', image)).toEqual({
+      width: 640, height: 480, maxImageBytes: 200, imageTargetBytes: 200,
+    })
     class ResizingAdapter extends ScriptedAdapter {
-      override imageRequestTarget() { return { width: 320, height: 240, maxBytes: 100 } }
+      override imageRequestTarget() { return { width: 320, height: 240, maxImageBytes: 100, imageTargetBytes: 100 } }
     }
     ctx.llm.registerAdapter(['resized'], new ResizingAdapter([]))
-    expect(ctx.llm.imageRequestTarget('resized', 'vision', image)).toEqual({ width: 320, height: 240, maxBytes: 100 })
+    expect(ctx.llm.imageRequestTarget('resized', 'vision', image)).toEqual({
+      width: 320, height: 240, maxImageBytes: 100, imageTargetBytes: 100,
+    })
     expect(() => ctx.llm.imageRequestTarget('absent', 'vision', image)).toThrow()
   } finally { await ctx.fiber.dispose() }
 })

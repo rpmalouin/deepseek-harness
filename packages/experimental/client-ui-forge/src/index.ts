@@ -6,31 +6,33 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { changeRequestKey } from '@deepseek-ai/dsh-experimental-forge'
 import type {
-  BranchUpdateMethod, ChangeRequestDescription, ChangeRequestKey, ChangeRequestRef, ChangeRequestReviewer, ChangeRequestSnapshot,
-  ChangeRequestUpdate, ForgeActionFailure, ForgeCommitList,
+  AutoMergeRequest, BranchUpdateMethod, ChangeRequestActivity, ChangeRequestDescription, ChangeRequestKey, ChangeRequestRef,
+  ChangeRequestReviewer,
+  ChangeRequestSnapshot, ChangeRequestUpdate, ForgeActionFailure, ForgeCommitList,
   ForgeFailure,
-  ForgeLineComment, ForgeRerunRequest, ForgeReviewData, ForgeReviewerCandidate, ForgeReviewRequest, ForgeReviewResult, ForgeReviewWrite,
-  ForgeReviewWriteResult, ForgeViewedFiles, ForgeViewedRequest, MergeMethod,
+  ForgeLineComment, ForgeReadiness, ForgeRerunRequest, ForgeReviewChange, ForgeReviewData, ForgeReviewerCandidate, ForgeReviewRequest,
+  ForgeReviewResult, ForgeReviewWrite, ForgeReviewWriteResult, ForgeViewedFiles, ForgeViewedRequest, MergeMethod,
 } from '@deepseek-ai/dsh-experimental-forge'
 import type { SessionChangeRequest } from '@deepseek-ai/dsh-experimental-forge-session'
 import type { WorktreeCleanup } from '@deepseek-ai/dsh-experimental-worktree/types'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {} from '@deepseek-ai/dsh-session-query'
-import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
+import { deadline, MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { gitIn, hasBranch, inspectCheckout } from './git.ts'
 import type { Inspection } from './git.ts'
-import { branchNameProblem } from './branch-name.ts'
+import { branchNameProblem, LOCAL_REF_PREFIX } from './branch-name.ts'
 import { parseDiff } from './diff.ts'
 import {
-  aheadOf, BaseMissing, baseBranches, chosenForkPoint, CommitsMissing, CommitsNotLinear, DiffTooLarge, FilterConfigError, forkPoint,
-  localCommits, localDiff, localOldText, localText, NoForkPoint,
+  aheadOf, baseBranches, BaseMissing, branchTip, branchWorktrees, chosenForkPoint, CommitsMissing, CommitsNotLinear, DiffTooLarge,
+  FilterConfigError, forkPoint, HeadMissing, localCommits, localDiff, localOldText, localText, NoForkPoint, sessionHead,
 } from './local-diff.ts'
-import type { ForkPoint } from './local-diff.ts'
+import type { ForkPoint, SessionHead } from './local-diff.ts'
+import { LocalChangesStale, LocalPathReplaced, localWrite } from './local-write.ts'
 import { LensCache, LensFailed, lensFrames, LensRegistry, LensWithdrawn, runLens } from './lenses.ts'
 import type { LensSubject } from './lenses.ts'
 import { lensVersion } from './lens-version.ts'
@@ -42,11 +44,12 @@ import { PatchCache } from './patch-cache.ts'
 import { ReviewCache } from './review-cache.ts'
 import { ChangeRequestStates, changeRequestStatesDomain } from './states.ts'
 import { Reader, ViewerLists } from './viewer-lists.ts'
-import type { PanelConfig } from './panel.ts'
+import type { KeptPanel, PanelConfig } from './panel.ts'
 import type {
   Config, ForgeBaseBranches, ForgeChangeRequestDiff, ForgeChangeRequestStatesFrame, ForgeCommitRange, ForgeDiffFile,
-  ForgeReviewChangeRequest, ForgeReviewCountFrame, ForgeReviewFrame,
+  ForgeReviewChangeRequest, ForgeReviewCountFrame, ForgeReviewFrame, ForgeReviewRepository,
   ForgeExtensionState, ForgeLens, ForgeLensFrame, ForgeLensRequest, ForgeLocalCommits, ForgeLocalDiff, ForgeLocalScope,
+  ForgeLocalWrite, ForgeLocalWriteResult,
   ForgeMissingWorktree, ForgePanelState, ForgeSessionWorktree, ForgeWorktreeBases, ForgeWorktreeState,
 } from './types.ts'
 import { forgeWorktreeProjection, messageOf, within, WORKTREE_RECORD, WorktreeCreations } from './worktree.ts'
@@ -59,6 +62,23 @@ declare module '@deepseek-ai/cordis' {
     /** Remote that serves the forge panel of the GUI. */
     forgePanel: ForgePanelController
   }
+}
+
+/** What a local read targets. */
+interface LocalTarget {
+  /** The checkout Git runs in: the Session's own, or the worktree that has the head branch checked out. */
+  readonly inspection: Inspection
+  /** The worktree the Session created, while the read targets its own checkout; it fixes the automatic fork point. */
+  readonly created: ForgeSessionWorktree | null
+  /** `HEAD` for the checkout's working tree, or the verified ref of a head branch read from its commits. */
+  readonly tip: string
+  /** Top-level directory of the head branch's worktree, or null for the Session's own checkout and a head read from its commits. */
+  readonly worktree: string | null
+  /**
+   * The Session's own HEAD, which a head branch is compared with while no base branch is chosen; null for the
+   * Session's own checkout, and while its checked-out branch has no commit.
+   */
+  readonly against: SessionHead | null
 }
 
 /** A change request a read or action addresses, with its latest polling result. */
@@ -113,6 +133,7 @@ export class ForgePanelController extends TypertRemoteService {
     interfacePaths: z.array(z.string()).default([]),
     maxCachedReviewBytes: z.number().default(16_777_216),
     reviewRefreshMs: z.number().default(60_000),
+    statusMaxAgeMs: z.number().default(10_000),
     lensTimeoutMs: z.number().default(60_000),
     maxLensReadBytes: z.number().default(33_554_432),
     maxCachedLensBytes: z.number().default(4_194_304),
@@ -126,11 +147,15 @@ export class ForgePanelController extends TypertRemoteService {
   private readonly home: Context
   private readonly config: ControllerConfig
   private readonly panels = new Map<Session, SessionPanel>()
+  /** What the last panel of a Session kept when its last follower left. */
+  private readonly keptPanels = new WeakMap<Session, KeptPanel>()
   private worktreeStates!: ProjectionHandle<ForgeWorktreeState>
   private creations!: WorktreeCreations
   private readonly patches: PatchCache
   private readonly layers: FileLayers
-  private readonly reviews: ReviewCache
+  private readonly reviews: ReviewCache<ForgeReviewData>
+  /** The viewed marks read for each change request, by head commit. */
+  private readonly viewed: ReviewCache<ForgeViewedFiles>
   private readonly lenses = new LensRegistry()
   private readonly lensResults: LensCache
   /** Review changes `forge/review-changed` announced per change request, which each panel entry reports. */
@@ -138,7 +163,7 @@ export class ForgePanelController extends TypertRemoteService {
   private states: ChangeRequestStates | undefined
   private readonly viewerLists: ViewerLists
   /** The change request a review conversation's draft quotes, per Session, bound once its first message enters the inbox. */
-  private readonly staged = new WeakMap<Session, string>()
+  private readonly staged = new Map<SessionId, string>()
   /** Review page streams of change requests shown in full, which a review change makes publish again. */
   private readonly reviewFollowers = new Set<{ readonly key: ChangeRequestKey; readonly emit: () => void }>()
   private readonly stopPanels: () => Promise<void>
@@ -149,8 +174,8 @@ export class ForgePanelController extends TypertRemoteService {
     const resolved = config as Required<Config>
     if (resolved.gitCommand.trim().length === 0) throw new Error('forge-panel: gitCommand must not be empty')
     for (const key of [
-      'gitTimeoutMs', 'graceMs', 'maxOutputBytes', 'readinessTimeoutMs', 'reviewRefreshMs', 'lensTimeoutMs', 'reviewListIntervalMs',
-      'reviewCountIntervalMs', 'reviewMaxBackoffMs',
+      'gitTimeoutMs', 'graceMs', 'maxOutputBytes', 'readinessTimeoutMs', 'reviewRefreshMs', 'statusMaxAgeMs', 'lensTimeoutMs',
+      'reviewListIntervalMs', 'reviewCountIntervalMs', 'reviewMaxBackoffMs',
     ] as const) {
       const value = resolved[key]
       if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_DELAY_MS) {
@@ -176,6 +201,7 @@ export class ForgePanelController extends TypertRemoteService {
     this.config = resolved
     this.patches = new PatchCache(resolved.maxCachedDiffBytes)
     this.reviews = new ReviewCache(resolved.maxCachedReviewBytes, resolved.reviewRefreshMs)
+    this.viewed = new ReviewCache(resolved.maxCachedReviewBytes, resolved.reviewRefreshMs)
     this.lensResults = new LensCache(resolved.maxCachedLensBytes)
     ctx.effect(() => () => { this.lenses.close() }, 'forge-panel: lens streams')
     this.stopPanels = ctx.effect(() => async () => {
@@ -190,6 +216,7 @@ export class ForgePanelController extends TypertRemoteService {
       sources: () => ctx.forge.viewerSources(),
       list: async (forge, query, signal) => await ctx.forge.listForViewer(forge, query, signal),
       count: async (forge, host, signal) => await ctx.forge.countForViewer(forge, host, signal),
+      signIn: async (forge, host, signal) => (await ctx.forge.readiness({ forge, host }, signal)).signIn?.command ?? null,
       report: (error) => { ctx.logger.warn(`forge-panel: reading a review list failed: ${String(error)}`) },
     }, {
       listIntervalMs: resolved.reviewListIntervalMs,
@@ -223,7 +250,11 @@ export class ForgePanelController extends TypertRemoteService {
     const events = ctx.on('session/event', (session: Session, event: SessionEvent) => {
       this.panels.get(session)?.observe(event)
     })
-    const reviewChanges = ctx.on('forge/review-changed', (ref: ChangeRequestRef) => { this.reviewChanged(ref) })
+    // A change request staged for a Session that is disposed before its next message is never bound.
+    const disposed = ctx.on('session/disposed', (session: Session) => { this.staged.delete(session.id) })
+    const reviewChanges = ctx.on('forge/review-changed', (ref: ChangeRequestRef, change: ForgeReviewChange) => {
+      this.reviewChanged(ref, change)
+    })
     const services = ctx.on('internal/service', (name: string) => {
       if (name !== 'worktrees') return
       for (const panel of this.panels.values()) panel.updateWorktree()
@@ -233,6 +264,7 @@ export class ForgePanelController extends TypertRemoteService {
       yield stateOwner.dispose
       yield inbox
       yield events
+      yield disposed
       yield reviewChanges
       yield providers
       yield services
@@ -276,15 +308,17 @@ export class ForgePanelController extends TypertRemoteService {
   /**
    * Stream the review page's lists of the signed-in user's open change requests on every host a provider lists them on:
    * the lists read so far first, then a frame after each read settles. Readers of one repository scope share one
-   * reader, which reads every `reviewListIntervalMs` while some stream lasts and backs off after failed rounds up to
-   * `reviewMaxBackoffMs`; nothing is read while no stream lasts. The stream ends when `signal` aborts or the Remote stops.
-   * @param repository - one repository to list in, or null for every repository the user can read.
+   * reader, which reads each host every `reviewListIntervalMs` while some stream lasts and reads a host whose read failed
+   * again later each time, up to `reviewMaxBackoffMs`, without delaying the other hosts; nothing is read while no stream
+   * lasts. The stream ends when `signal` aborts or the Remote stops.
+   * @param repository - one repository to list in, read on its host only, or null for every repository the user can
+   * read on every host.
    * @param signal - ends the stream.
    * @returns frames, each complete.
    */
   @Remote({ mode: 'stream' })
   async *reviewLists(
-    repository: { readonly owner: string; readonly name: string } | null, signal: AbortSignal,
+    repository: ForgeReviewRepository | null, signal: AbortSignal,
   ): AsyncIterable<ForgeReviewFrame> {
     yield* this.viewerLists.lists(repository, signal)
   }
@@ -310,6 +344,28 @@ export class ForgePanelController extends TypertRemoteService {
   async reviewRefresh(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     this.viewerLists.refresh()
+  }
+
+  /**
+   * Report whether a provider reaches one of its hosts with the Host's current credentials, for the host list on the
+   * Plugins page of that provider's row. The read names no Session, so, like the review page reads, only callers that
+   * may use the Host's code host credentials reach it.
+   * @param forge - forge family of a registered provider, such as `gitlab`.
+   * @param host - host name as the provider's configuration lists it.
+   * @param signal - request cancellation.
+   * @returns the provider's readiness for the host; `unavailable` with the reason when no provider serves the family,
+   * the probe fails, or it runs past `readinessTimeoutMs`.
+   */
+  @Remote
+  async hostReadiness(forge: string, host: string, signal: AbortSignal): Promise<ForgeReadiness> {
+    signal.throwIfAborted()
+    try {
+      using timeout = deadline(signal, this.config.readinessTimeoutMs, 'FORGE_PANEL_READINESS_TIMEOUT')
+      return await this.home.forge.readiness({ forge, host: host.toLowerCase() }, timeout.signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      return { state: 'unavailable', message: messageOf(error), signIn: null }
+    }
   }
 
   /**
@@ -353,7 +409,7 @@ export class ForgePanelController extends TypertRemoteService {
       update = next
       if ('snapshot' in next) snapshot = next.snapshot
       emit()
-    })
+    }, { maxAgeMs: this.config.statusMaxAgeMs })
     emit()
     try {
       yield* reader.frames()
@@ -378,6 +434,41 @@ export class ForgePanelController extends TypertRemoteService {
     const result = await this.home.forge.readDescription(this.served(url).ref, signal)
     if ('code' in result) throw new RemoteError('forgePanel/description-failed', result.message, {})
     return result
+  }
+
+  /**
+   * Read the activity of a change request for the review page: its comments, submitted reviews, commits, and changes
+   * of state.
+   * @param url - web URL of the change request.
+   * @param signal - request cancellation.
+   * @returns the activity, or null when the change request's provider reads none.
+   * @throws `forgePanel/unrecognized-url` when no provider serves the URL; `forgePanel/activity-failed` with the
+   * host's reason when the host does not provide it.
+   */
+  @Remote
+  async reviewActivity(url: string, signal: AbortSignal): Promise<ChangeRequestActivity | null> {
+    signal.throwIfAborted()
+    const result = await this.home.forge.readActivity(this.served(url).ref, signal)
+    if (!('code' in result)) return result
+    if (result.code === 'unsupported') return null
+    throw new RemoteError('forgePanel/activity-failed', result.message, {})
+  }
+
+  /**
+   * Add a comment to the conversation of a change request the review page shows.
+   * @param url - web URL of the change request.
+   * @param body - Markdown source of the comment.
+   * @param signal - request cancellation.
+   * @throws `forgePanel/unrecognized-url` when no provider serves the URL; `forgePanel/action-failed` when `body` is
+   * blank, or with the host's reason; `forgePanel/action-unknown` when the host's answer did not confirm the comment.
+   */
+  @Remote
+  async reviewComment(url: string, body: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const { ref } = this.served(url)
+    if (body.trim() === '') throw new RemoteError('forgePanel/action-failed', 'The comment is empty', {})
+    const failure = await this.home.forge.addComment(ref, body, signal)
+    if (failure !== undefined) throw actionError(failure)
   }
 
   /**
@@ -489,21 +580,20 @@ export class ForgePanelController extends TypertRemoteService {
   }
 
   /**
-   * Read the signed-in user's viewed marks on the files of a change request the review page shows.
+   * Read the signed-in user's viewed marks on the files of a change request the review page shows, as
+   * {@link ForgePanelController.changeRequestViewed} keeps them.
    * @param url - web URL of the change request.
    * @param headSha - head commit of the shown diff.
+   * @param fresh - whether to read the host although kept marks could answer, as after a refresh.
    * @param signal - request cancellation.
    * @returns the marks, or null when the provider keeps no viewed marks.
    * @throws `forgePanel/unrecognized-url` when no provider serves the URL; `forgePanel/stale-head` or
    * `forgePanel/viewed-failed` as {@link ForgePanelController.changeRequestViewed} does.
    */
   @Remote
-  async reviewViewed(url: string, headSha: string, signal: AbortSignal): Promise<ForgeViewedFiles | null> {
+  async reviewViewed(url: string, headSha: string, fresh: boolean, signal: AbortSignal): Promise<ForgeViewedFiles | null> {
     signal.throwIfAborted()
-    const result = await this.home.forge.viewedFiles(this.served(url).ref, headSha, signal)
-    if (result === undefined) return null
-    if ('code' in result) throw new RemoteError(result.code === 'stale' ? 'forgePanel/stale-head' : 'forgePanel/viewed-failed', result.message, {})
-    return result
+    return await this.readViewed(this.served(url).ref, headSha, fresh, signal)
   }
 
   /**
@@ -547,6 +637,22 @@ export class ForgePanelController extends TypertRemoteService {
   async reviewMerge(url: string, method: MergeMethod, headSha: string, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     const failure = await this.home.forge.merge(this.served(url).ref, { method, headSha }, signal)
+    if (failure !== undefined) throw actionError(failure)
+  }
+
+  /**
+   * Turn the code host's automatic merge of a change request the review page shows on, while its head is still the
+   * request's `headSha`, or off.
+   * @param url - web URL of the change request.
+   * @param request - on with the merge method and the head commit the user confirmed, or off.
+   * @param signal - request cancellation.
+   * @throws `forgePanel/unrecognized-url` when no provider serves the URL; `forgePanel/stale-head`,
+   * `forgePanel/action-failed`, or `forgePanel/action-unknown` with the host's reason.
+   */
+  @Remote
+  async reviewSetAutoMerge(url: string, request: AutoMergeRequest, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const failure = await this.home.forge.setAutoMerge(this.served(url).ref, request, signal)
     if (failure !== undefined) throw actionError(failure)
   }
 
@@ -614,32 +720,32 @@ export class ForgePanelController extends TypertRemoteService {
    * Remember the change request a review conversation's draft quotes, or forget it with null. When the Session's next
    * message enters its inbox, the change request is bound to the Session with a `track` record before the turn starts;
    * a Session that already started is bound at its next message. The choice lives in memory until then.
-   * @param session - the Session whose draft quotes the change request.
+   * @param sessionId - the Session whose draft quotes the change request; staging neither loads nor resumes it.
    * @param url - web URL of the change request, or null.
    * @param signal - request cancellation.
    * @throws `forgePanel/unrecognized-url` when no provider serves the URL.
    */
   @Remote
   // oxlint-disable-next-line typescript/require-await -- async keeps a refused or cancelled request a rejection, as Remote callers expect
-  async reviewStage(session: Session, url: string | null, signal: AbortSignal): Promise<void> {
+  async reviewStage(sessionId: SessionId, url: string | null, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     if (url === null) {
-      this.staged.delete(session)
+      this.staged.delete(sessionId)
       return
     }
     this.served(url)
-    this.staged.set(session, url)
+    this.staged.set(sessionId, url)
   }
 
   /**
    * Read or await the worktree service's archive cleanup of the Session's checkout.
-   * @param session - Session whose cleanup is visible to the caller.
+   * @param sessionId - Session whose cleanup is visible to the caller; reading neither loads nor resumes it.
    * @param revision - null reads now; a matching revision waits for completion.
    * @returns the cleanup state, or null without a worktree service, an attempt, or a current revision.
    */
   @Remote
-  async worktreeCleanup(session: Session, revision: number | null): Promise<WorktreeCleanup | null> {
-    return await this.home.get('worktrees')?.cleanupOf(session, revision) ?? null
+  async worktreeCleanup(sessionId: SessionId, revision: number | null): Promise<WorktreeCleanup | null> {
+    return await this.home.get('worktrees')?.cleanupOf(sessionId, revision) ?? null
   }
 
   /**
@@ -664,21 +770,26 @@ export class ForgePanelController extends TypertRemoteService {
   }
 
   /**
-   * List the branches the `branch` scope of the Session's current checkout can compare with.
+   * List the branches the `branch` scope can compare with, for the Session's current checkout or for a head branch
+   * read in its place.
    * @param session - Session whose checkout is read.
+   * @param head - full ref of the branch the scope reads in place of the checked-out one, or null for the checkout.
    * @param query - text the branch names must contain, ignoring case; empty for every branch.
    * @param signal - request cancellation.
    * @returns the automatic fork point and at most `maxBranches` remote-tracking and local branches each,
-   * most recently committed first, without the checked-out branch.
-   * @throws `forgePanel/not-a-checkout` outside a checkout; the Git error when Git fails or the listed refs exceed `maxDiffBytes`.
+   * most recently committed first, without the branch the scope shows and, for a head, without the Session's
+   * checked-out branch, which the automatic fork point compares with; a local branch that a worktree has checked
+   * out names that worktree's directory.
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head does not exist; the
+   * Git error when Git fails or the listed refs exceed `maxDiffBytes`.
    */
   @Remote
-  async diffBases(session: Session, query: string, signal: AbortSignal): Promise<ForgeBaseBranches> {
+  async diffBases(session: Session, head: string | null, query: string, signal: AbortSignal): Promise<ForgeBaseBranches> {
     signal.throwIfAborted()
-    const inspection = await this.checkoutOf(session, signal)
+    const { inspection, created, tip, against } = await this.localTarget(session, head, false, signal)
     // A search can match any branch, so every ref is listed; a repository's refs can far exceed other short Git output.
     const git = gitIn(this.home, { ...this.config, maxOutputBytes: this.config.maxDiffBytes }, session, inspection.checkout.root, signal)
-    return await baseBranches(git, inspection, this.worktreeState(session).created, query, this.config.maxBranches)
+    return await baseBranches(git, inspection, created, query, this.config.maxBranches, tip, against)
   }
 
   /* oxlint-disable typescript/require-await -- async keeps a refused or cancelled request a rejection, as Remote callers expect */
@@ -713,24 +824,41 @@ export class ForgePanelController extends TypertRemoteService {
   /**
    * Reinspect a followed Session's checkout, probe sign-in again, and poll its
    * change requests at once; an unfollowed Session is unchanged.
-   * @param session - Session whose panel refreshes.
+   * @param sessionId - Session whose panel refreshes; refreshing neither loads nor resumes it.
    * @param signal - request cancellation.
    * @returns settles once the inspection and the sign-in probe have ended; poll results reach the panel stream later.
    */
   @Remote
-  async refresh(session: Session, signal: AbortSignal): Promise<void> {
+  async refresh(sessionId: SessionId, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
-    await this.panels.get(session)?.refresh()
+    for (const [session, panel] of this.panels) if (session.id === sessionId) await panel.refresh()
   }
 
   /**
-   * Read the changes one scope covers in the checkout of the Session's
-   * current directory, with Git using the Session's sandbox policy.
+   * Bring a followed Session's panel up to date after its surface showed again: reinspect the checkout, poll the
+   * change requests whose latest poll is older than `statusMaxAgeMs`, probe sign-in again unless the last probe found
+   * the host ready, and look the upstream branch up again while the Session shows no change request; an unfollowed
+   * Session is unchanged.
+   * @param sessionId - Session whose panel is revisited; revisiting neither loads nor resumes it.
+   * @param signal - request cancellation.
+   * @returns settles once the inspection and the sign-in probe have ended; poll results reach the panel stream later.
+   */
+  @Remote
+  async revisit(sessionId: SessionId, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    for (const [session, panel] of this.panels) if (session.id === sessionId) await panel.revisit()
+  }
+
+  /**
+   * Read the changes one scope covers in the checkout of the Session's current directory, or for the head branch the
+   * scope names: in the worktree that has it checked out, else from its commits. Git uses the Session's sandbox policy.
    * @param session - Session whose checkout is read.
    * @param scope - which changes to read.
    * @param signal - request cancellation.
-   * @returns the files, the base of the `branch` scope, and the untracked files left out.
-   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/base-missing` when the base branch
+   * @returns the files, the base of the `branch` scope, the untracked files left out, and the worktree read for a head.
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head the scope names
+   * does not exist; `forgePanel/no-working-tree` for another scope than `branch` whose head no worktree has checked
+   * out; `forgePanel/base-missing` when the base branch
    * chosen for the `branch` scope does not exist; `forgePanel/no-fork-point` for the `branch` scope without
    * a fork point; `forgePanel/commits-missing` when chosen commits are not between the fork point and HEAD in order;
    * `forgePanel/commits-not-linear` when a chosen commit's first parent is not the commit listed before it;
@@ -740,54 +868,88 @@ export class ForgePanelController extends TypertRemoteService {
   @Remote
   async localDiff(session: Session, scope: ForgeLocalScope, signal: AbortSignal): Promise<ForgeLocalDiff> {
     signal.throwIfAborted()
-    const inspection = await this.checkoutOf(session, signal)
+    const target = await this.localTarget(session, scope.head ?? null, scope.kind !== 'branch', signal)
+    const { inspection, created, tip, worktree, against } = target
     const root = inspection.checkout.root
     const git = gitIn(this.home, this.config, session, root, signal)
-    const created = this.worktreeState(session).created
     const fork = scope.kind !== 'branch' ? null
-      : await diffing(scope.base === null ? forkPoint(git, inspection, created) : chosenForkPoint(git, scope.base))
-    return await diffing(localDiff(this.home, this.config, session, root, fork, scope, this.layers, signal))
+      : await diffing(scope.base === null ? forkPoint(git, inspection, created, tip, against) : chosenForkPoint(git, scope.base, tip))
+    const diff = await diffing(localDiff(this.home, this.config, session, root, fork, scope, this.layers, signal, tip))
+    return worktree === null ? diff : { ...diff, worktree }
   }
 
   /**
-   * List the commits of the `branch` scope of the Session's current checkout, which the changes view can show one or
-   * several of instead of the whole scope.
+   * List the commits of the `branch` scope of the Session's current checkout or of a head branch read in its place,
+   * which the changes view can show one or several of instead of the whole scope.
    * @param session - Session whose checkout is read.
+   * @param head - full ref of the branch the scope reads in place of the checked-out one, or null for the checkout.
    * @param base - the base ref of the `branch` scope, or null for its automatic fork point.
    * @param signal - request cancellation.
-   * @returns the newest `maxCommits` commits between the fork point and HEAD, oldest first, and HEAD's commit.
-   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/base-missing` when the base branch does not
-   * exist; `forgePanel/no-fork-point` without a fork point; the Git error when Git fails or the listing exceeds `maxDiffBytes`.
+   * @returns the newest `maxCommits` commits between the fork point and the shown HEAD or branch, oldest first, and its commit.
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the head does not exist;
+   * `forgePanel/base-missing` when the base branch does not exist; `forgePanel/no-fork-point` without a fork point;
+   * the Git error when Git fails or the listing exceeds `maxDiffBytes`.
    */
   @Remote
-  async localCommits(session: Session, base: string | null, signal: AbortSignal): Promise<ForgeLocalCommits> {
+  async localCommits(session: Session, head: string | null, base: string | null, signal: AbortSignal): Promise<ForgeLocalCommits> {
     signal.throwIfAborted()
-    const inspection = await this.checkoutOf(session, signal)
+    const { inspection, created, tip, against } = await this.localTarget(session, head, false, signal)
     const git = gitIn(this.home, { ...this.config, maxOutputBytes: this.config.maxDiffBytes }, session, inspection.checkout.root, signal)
-    const created = this.worktreeState(session).created
-    const fork = await diffing(base === null ? forkPoint(git, inspection, created) : chosenForkPoint(git, base))
+    const fork = await diffing(base === null ? forkPoint(git, inspection, created, tip, against) : chosenForkPoint(git, base, tip))
     if (fork === null) throw new RemoteError('forgePanel/no-fork-point', 'The checkout has no fork point to compare its branch with', {})
-    return await localCommits(git, fork, this.config.maxCommits)
+    return await localCommits(git, fork, this.config.maxCommits, tip)
   }
 
   /**
    * Read the new side of one changed file in a scope, which supplies the
    * unchanged lines between its hunks: the index for `staged`, the last chosen commit for chosen commits of
-   * the `branch` scope, else the working tree.
+   * the `branch` scope, the branch for a head read from its commits, else the working tree of the checkout the scope reads.
    * @param session - Session whose checkout is read.
    * @param scope - the scope the diff was read in.
    * @param path - path relative to the checkout's top-level directory, as the diff names it.
    * @param signal - request cancellation.
    * @returns the text.
-   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/diff-too-large` over `maxDiffBytes`;
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` and `forgePanel/no-working-tree`
+   * as for {@link ForgePanelController.localDiff}; `forgePanel/diff-too-large` over `maxDiffBytes`;
    * `forgePanel/commits-missing` for a chosen commit that is not a full object name; an error for a path outside
    * the checkout, binary content, or a failed read.
    */
   @Remote
   async localText(session: Session, scope: ForgeLocalScope, path: string, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted()
+    const { inspection, tip } = await this.localTarget(session, scope.head ?? null, scope.kind !== 'branch', signal)
+    return await diffing(localText(this.home, this.config, session, inspection.checkout.root, scope, path, signal, tip))
+  }
+
+  /**
+   * Stage, unstage, or restore whole files in the checkout of the Session's current directory, or return index
+   * entries to the tree an earlier write reported. The caller's press authorizes the write, so Git runs without the
+   * Session's sandbox policy and under any access mode. The Session's panel inspects the checkout again afterwards,
+   * whether or not the write succeeded.
+   * @param session - Session whose checkout is written.
+   * @param write - the write; `stage` and `restore` name each file with the digest of the change the reader saw.
+   * @param signal - request cancellation.
+   * @returns the index before a `stage` or `unstage` as a tree, for undoing it.
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/local-stale` before anything is written when a
+   * file's unstaged change is not the one the reader saw; `forgePanel/local-path-replaced` before anything is written
+   * when a deleted file's path holds a directory; the errors of {@link ForgePanelController.localDiff} for the
+   * `unstaged` scope; an error for a path outside the checkout, a tree that is not a full object name, a restore of a
+   * submodule or of a file without index content, or a Git failure.
+   */
+  @Remote
+  async localWrite(session: Session, write: ForgeLocalWrite, signal: AbortSignal): Promise<ForgeLocalWriteResult> {
+    signal.throwIfAborted()
     const inspection = await this.checkoutOf(session, signal)
-    return await diffing(localText(this.home, this.config, session, inspection.checkout.root, scope, path, signal))
+    try {
+      return await diffing(localWrite(this.home, this.config, session, inspection.checkout.root, write, this.layers, signal))
+    } catch (error) {
+      if (error instanceof LocalChangesStale) throw new RemoteError('forgePanel/local-stale', error.message, {}, { cause: error })
+      if (error instanceof LocalPathReplaced) throw new RemoteError('forgePanel/local-path-replaced', error.message, {}, { cause: error })
+      throw error
+    } finally {
+      // A failed write can have changed the paths of its earlier commands.
+      this.panels.get(session)?.reinspect()
+    }
   }
 
   /**
@@ -963,10 +1125,13 @@ export class ForgePanelController extends TypertRemoteService {
 
   /**
    * Read the signed-in user's viewed marks on the files of a change request of a Session, which the host keeps for the
-   * whole change request.
+   * whole change request. Marks read at the same head are kept in memory and returned until they are `reviewRefreshMs`
+   * old or `maxCachedReviewBytes` evicts them; a mark saved through `ctx.forge` at that head replaces the kept state
+   * of its file, so the read after a save costs no request.
    * @param session - Session the change request is bound to.
    * @param url - binding URL of the change request.
    * @param headSha - head commit of the shown diff; marks read at another head are refused.
+   * @param fresh - whether to read the host although kept marks could answer, as after a refresh.
    * @param signal - request cancellation.
    * @returns the marks at `headSha`, or null when the provider keeps no viewed marks.
    * @throws `forgePanel/not-bound` unless the URL is a visible binding of the Session that a provider serves;
@@ -974,14 +1139,11 @@ export class ForgePanelController extends TypertRemoteService {
    * when the host does not provide the marks otherwise.
    */
   @Remote
-  async changeRequestViewed(session: Session, url: string, headSha: string, signal: AbortSignal): Promise<ForgeViewedFiles | null> {
+  async changeRequestViewed(
+    session: Session, url: string, headSha: string, fresh: boolean, signal: AbortSignal,
+  ): Promise<ForgeViewedFiles | null> {
     signal.throwIfAborted()
-    const result = await this.home.forge.viewedFiles(this.bound(session, url).ref, headSha, signal)
-    if (result === undefined) return null
-    if ('code' in result) {
-      throw new RemoteError(result.code === 'stale' ? 'forgePanel/stale-head' : 'forgePanel/viewed-failed', result.message, {})
-    }
-    return result
+    return await this.readViewed(this.bound(session, url).ref, headSha, fresh, signal)
   }
 
   /**
@@ -1093,6 +1255,25 @@ export class ForgePanelController extends TypertRemoteService {
   async merge(session: Session, url: string, method: MergeMethod, headSha: string, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     const failure = await this.home.forge.merge(this.bound(session, url).ref, { method, headSha }, signal)
+    if (failure !== undefined) throw actionError(failure)
+  }
+
+  /**
+   * Turn the code host's automatic merge of a change request of a Session on, while its head is still the request's
+   * `headSha`, or off; the change request is polled again once the host answers.
+   * @param session - Session the change request is bound to.
+   * @param url - binding URL of the change request.
+   * @param request - on with the merge method and the head commit the user confirmed, or off.
+   * @param signal - request cancellation.
+   * @throws `forgePanel/not-bound` unless the URL is a visible binding of the Session that a provider serves;
+   * `forgePanel/stale-head` when the head moved past the request's `headSha`; `forgePanel/action-failed` with the
+   * host's reason when the host refuses otherwise, cannot be reached, or sets no automatic merge;
+   * `forgePanel/action-unknown` when the host's answer did not confirm the change.
+   */
+  @Remote
+  async setAutoMerge(session: Session, url: string, request: AutoMergeRequest, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const failure = await this.home.forge.setAutoMerge(this.bound(session, url).ref, request, signal)
     if (failure !== undefined) throw actionError(failure)
   }
 
@@ -1411,6 +1592,39 @@ export class ForgePanelController extends TypertRemoteService {
     throw readError(attributes)
   }
 
+  /**
+   * Resolve what a local read targets: the Session's own checkout with the worktree it created; for a head branch,
+   * the worktree of the repository that has it checked out, read as a checkout; or, when none has, the verified
+   * branch itself, read from its commits. A head branch also carries the Session's own HEAD, which is what it is
+   * compared with while no base branch is chosen.
+   * @param working - whether the read needs a working tree, as every scope but `branch` does.
+   * @throws `forgePanel/not-a-checkout` outside a checkout; `forgePanel/head-missing` when the branch does not exist;
+   * `forgePanel/no-working-tree` when `working` and no worktree has the branch checked out.
+   */
+  private async localTarget(session: Session, head: string | null, working: boolean, signal: AbortSignal): Promise<LocalTarget> {
+    const own = await this.checkoutOf(session, signal)
+    const ownTarget: LocalTarget = {
+      inspection: own, created: this.worktreeState(session).created, tip: 'HEAD', worktree: null, against: null,
+    }
+    if (head === null) return ownTarget
+    // Worktree paths are as long as the directories users choose, so the listing takes the larger limit.
+    const git = gitIn(this.home, { ...this.config, maxOutputBytes: this.config.maxDiffBytes }, session, own.checkout.root, signal)
+    const tip = await diffing(branchTip(git, head))
+    const against = await sessionHead(git, own.checkout)
+    // Only a local branch can be checked out; a remote-tracking one is always read from its commits.
+    const directory = head.startsWith(LOCAL_REF_PREFIX) ? (await branchWorktrees(git)).get(head) : undefined
+    // The directory is as Git's listing spells it, which can be cut short or name one that is gone, so the read
+    // confirms that a checkout of the branch in this repository is there.
+    const inspection = directory === undefined || await this.home.fs.lstat(directory, undefined, signal) === undefined ? undefined
+      : await inspectCheckout(this.home, this.config, session, directory, signal)
+    if (inspection?.commonDir === own.commonDir && inspection.checkout.branch === head.slice(LOCAL_REF_PREFIX.length)) {
+      return inspection.checkout.root === own.checkout.root ? ownTarget
+        : { inspection, created: null, tip: 'HEAD', worktree: inspection.checkout.root, against }
+    }
+    if (working) throw new RemoteError('forgePanel/no-working-tree', 'No worktree has the branch checked out, so it has no working tree', {})
+    return { inspection: own, created: null, tip, worktree: null, against }
+  }
+
   /** Inspect the checkout of the Session's current directory, which local diffs read. */
   private async checkoutOf(session: Session, signal: AbortSignal): Promise<Inspection> {
     const inspection = await inspectCheckout(this.home, this.config, session, this.home.workingDirectory.get(session), signal)
@@ -1449,6 +1663,20 @@ export class ForgePanelController extends TypertRemoteService {
     signal.throwIfAborted()
     const fileUrls = Object.fromEntries(files.map(file => [file.path, this.home.forge.fileUrl(ref, headSha, file.path)]))
     return { headSha, files, localAhead, fileUrls }
+  }
+
+  /** Read the viewed marks at a head commit, reusing marks kept for that head unless `fresh`. */
+  private async readViewed(ref: ChangeRequestRef, headSha: string, fresh: boolean, signal: AbortSignal): Promise<ForgeViewedFiles | null> {
+    const key = changeRequestKey(ref)
+    const readAt = Date.now()
+    const kept = fresh ? undefined : this.viewed.get(key, headSha, readAt)
+    if (kept !== undefined) return kept
+    const token = this.viewed.token()
+    const result = await this.home.forge.viewedFiles(ref, headSha, signal)
+    if (result === undefined) return null
+    if ('code' in result) throw new RemoteError(result.code === 'stale' ? 'forgePanel/stale-head' : 'forgePanel/viewed-failed', result.message, {})
+    this.viewed.set(key, headSha, result, readAt, token)
+    return result
   }
 
   /** Set or clear a viewed mark. */
@@ -1528,9 +1756,9 @@ export class ForgePanelController extends TypertRemoteService {
 
   /** Bind the change request a review conversation staged once the Session's message enters its inbox. */
   private bindStaged(session: Session): void {
-    const url = this.staged.get(session)
+    const url = this.staged.get(session.id)
     if (url === undefined) return
-    this.staged.delete(session)
+    this.staged.delete(session.id)
     // A provider withdrawn since the draft was staged leaves the message unbound.
     if (this.home.forge.changeRequestFromUrl(url) !== undefined) this.home.forgeSession.track(session, url)
   }
@@ -1599,7 +1827,7 @@ export class ForgePanelController extends TypertRemoteService {
     try {
       running = agent.runMaintenance(async (signal) => { await work(agent, signal) })
     } catch (error) {
-      throw new RemoteError('forgePanel/session-busy', 'The Session is busy', {}, { cause: error })
+      throw new RemoteError('forgePanel/session-busy', `The Session is busy: ${messageOf(error)}`, {}, { cause: error })
     }
     await running
   }
@@ -1627,7 +1855,7 @@ export class ForgePanelController extends TypertRemoteService {
         if (key === 'forgeChangeRequests') listener(session.id, visibleUrls(session))
       }),
       refOf: url => ctx.forge.changeRequestFromUrl(url),
-      watch: (ref, listener) => ctx.forge.watch(ref, listener),
+      watch: (ref, listener, known) => ctx.forge.watchBrief(ref, listener, known),
       open: async () => {
         const domain = await storage.open(changeRequestStatesDomain)
         return { table: domain.table('states'), close: () => domain.close() }
@@ -1637,10 +1865,27 @@ export class ForgePanelController extends TypertRemoteService {
     return this.states
   }
 
-  /** Drop the threads kept for a change request after an accepted review change and let its panel entries report it. */
-  private reviewChanged(ref: ChangeRequestRef): void {
+  /**
+   * Bring what is kept for a change request up to date after an accepted review change, and let its panel entries
+   * report it: a saved viewed mark replaces the kept state of its file, which a host lists for every changed file, and
+   * leaves the kept threads; any other change drops the kept threads.
+   */
+  private reviewChanged(ref: ChangeRequestRef, change: ForgeReviewChange): void {
     const key = changeRequestKey(ref)
-    this.reviews.drop(key)
+    switch (change.kind) {
+      case 'viewed': {
+        const { path, viewed } = change
+        this.viewed.amend(key, change.headSha, marks => path in marks.files
+          ? { ...marks, files: { ...marks.files, [path]: viewed ? 'viewed' : 'unviewed' } } : marks)
+        break
+      }
+      case 'write':
+      case 'submit':
+        this.reviews.drop(key)
+        break
+      /* v8 ignore next -- closed ForgeReviewChange kind union exhaustiveness guard */
+      default: assertNever(change, 'ForgeReviewChange.kind')
+    }
     this.reviewRevisions.set(key, (this.reviewRevisions.get(key) ?? 0) + 1)
     for (const panel of this.panels.values()) panel.reviewChanged()
     for (const follower of this.reviewFollowers) if (follower.key === key) follower.emit()
@@ -1651,13 +1896,14 @@ export class ForgePanelController extends TypertRemoteService {
     session: Session, source: ForgeLensRequest['source'], signal: AbortSignal,
   ): Promise<LensSubject & { readonly key: string }> {
     if (source.kind === 'local') {
-      const inspection = await this.checkoutOf(session, signal)
-      const root = inspection.checkout.root
       const { scope } = source
+      const target = await this.localTarget(session, scope.head ?? null, scope.kind !== 'branch', signal)
+      const { inspection, created, tip, against } = target
+      const root = inspection.checkout.root
       const fork: ForkPoint | null = scope.kind !== 'branch' ? null : await diffing(scope.base === null
-        ? forkPoint(gitIn(this.home, this.config, session, root, signal), inspection, this.worktreeState(session).created)
-        : chosenForkPoint(gitIn(this.home, this.config, session, root, signal), scope.base))
-      const { files } = await diffing(localDiff(this.home, this.config, session, root, fork, scope, this.layers, signal))
+        ? forkPoint(gitIn(this.home, this.config, session, root, signal), inspection, created, tip, against)
+        : chosenForkPoint(gitIn(this.home, this.config, session, root, signal), scope.base, tip))
+      const { files } = await diffing(localDiff(this.home, this.config, session, root, fork, scope, this.layers, signal, tip))
       return {
         key: JSON.stringify(['local', session.id, scope]),
         source: { kind: 'local', scope },
@@ -1665,7 +1911,7 @@ export class ForgePanelController extends TypertRemoteService {
         read: async (side, file, inner) => {
           if (file.binary || (side === 'old' ? file.status === 'added' : file.status === 'deleted')) return null
           return side === 'new'
-            ? await diffing(localText(this.home, this.config, session, root, scope, file.path, inner))
+            ? await diffing(localText(this.home, this.config, session, root, scope, file.path, inner, tip))
             : await diffing(localOldText(this.home, this.config, session, root, scope, fork, file.previousPath ?? file.path, inner))
         },
       }
@@ -1726,11 +1972,15 @@ export class ForgePanelController extends TypertRemoteService {
     let panel = this.panels.get(session)
     if (panel === undefined) {
       const revision = (ref: ChangeRequestRef): number => this.reviewRevisions.get(changeRequestKey(ref)) ?? 0
-      const created: SessionPanel = new SessionPanel(this.home, this.config, session, this.worktreeStates, this.creations, revision, () => {
+      const idle = (): void => {
         if (this.panels.get(session) !== created) return
         this.panels.delete(session)
+        this.keptPanels.set(session, created.keep())
         void created.dispose()
-      })
+      }
+      const created: SessionPanel = new SessionPanel(
+        this.home, this.config, session, this.worktreeStates, this.creations, revision, this.keptPanels.get(session), idle,
+      )
       panel = created
       this.panels.set(session, panel)
     }
@@ -1817,8 +2067,8 @@ function reviewError(failure: ForgeFailure): RemoteError {
 }
 
 /**
- * Settle a diff read, reporting its size limit, its filter configuration, a missing fork point, a missing base branch, and chosen
- * commits that are not on the branch as Remote errors.
+ * Settle a diff read, reporting its size limit, its filter configuration, a missing fork point, a missing base branch, a missing
+ * head, and chosen commits that are not on the branch as Remote errors.
  * @param reading - the read.
  * @returns what the read returned.
  */
@@ -1830,6 +2080,7 @@ async function diffing<T>(reading: Promise<T>): Promise<T> {
     if (error instanceof DiffTooLarge) throw new RemoteError('forgePanel/diff-too-large', error.message, {}, { cause: error })
     if (error instanceof NoForkPoint) throw new RemoteError('forgePanel/no-fork-point', error.message, {}, { cause: error })
     if (error instanceof BaseMissing) throw new RemoteError('forgePanel/base-missing', error.message, {}, { cause: error })
+    if (error instanceof HeadMissing) throw new RemoteError('forgePanel/head-missing', error.message, {}, { cause: error })
     if (error instanceof CommitsMissing) throw new RemoteError('forgePanel/commits-missing', error.message, {}, { cause: error })
     if (error instanceof CommitsNotLinear) throw new RemoteError('forgePanel/commits-not-linear', error.message, {}, { cause: error })
     throw error

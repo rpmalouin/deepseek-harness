@@ -74,19 +74,8 @@
   border-left: 0;
 }
 
-/* Covered content stays laid out but cannot receive keyboard focus. The rule
-   names its row through `data-files-navigator-row`: a `:has()` without a
-   subject makes the browser restyle the whole document after any DOM change. */
-[data-files-navigator-row]:has(> .navigator.fill) > :not(.navigator) {
-  visibility: hidden;
-}
-
 /* navigator-layout `FULLSCREEN_QUERY`: every layout fills the row. */
 @media (width < 768px) {
-  [data-files-navigator-row]:has(> .navigator:not(.wholePage)) > :not(.navigator) {
-    visibility: hidden;
-  }
-
   .navigator {
     position: absolute;
     inset: 0;
@@ -106,14 +95,15 @@
    radius sized for a panel this narrow. The layer-1 background separates the
    card in dark mode; its shadow is `--dsw-elevation-prominent` with the l2
    hairline, l3 in dark mode as on menu cards (ui-theme
-   styles/gradient-shadow-text.css). */
+   styles/gradient-shadow-text.css). `light-dark()` follows the root
+   `color-scheme` the theme presenter sets. */
 @media (width >= 768px) {
   .push,
   .overlay {
     background: var(--dsw-alias-bg-layer-1);
     border: 0;
     border-radius: var(--dsw-radius-lg);
-    --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+    --dsw-elevation-stroke-color: light-dark(var(--dsw-alias-border-l2), var(--dsw-alias-border-l3));
     box-shadow: var(--dsw-elevation-prominent);
     /* Elevated surface: the tree's scrollbar takes the l2 thumb pair (ui-theme
        styles/scrollbar.css). */
@@ -139,11 +129,6 @@
     height: auto;
   }
 
-  :global(body[data-ds-dark-theme]) .push,
-  :global(body[data-ds-dark-theme]) .overlay {
-    --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
-  }
-
   /* The bar stops where the card's corners curve, so they do not clip it. */
   .push .body::-webkit-scrollbar-track,
   .overlay .body::-webkit-scrollbar-track {
@@ -161,6 +146,7 @@
    (ui-conversation ConversationRoot `.header`, 76px with the same rule).
    Without a handoff, the final icon shares the upper collapse control’s column. */
 .header {
+  --files-handoff-display: none;
   display: flex;
   flex: 0 0 auto;
   gap: 4px;
@@ -171,13 +157,17 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
-/* A real handoff aligns its frame to the upper glyph. */
-.header:has(.externalActions > :global([data-slot]) > *) {
+/* Align the handoff to the upper glyph only when an entry or fallback supplies an element. */
+.header:has(
+  > .externalActions > [data-slot] > [data-slot-item] > *,
+  > .externalActions > [data-slot] > :not([data-slot-item])
+) {
+  --files-handoff-display: flex;
   padding-right: 13.5px;
 }
 
 .externalActions {
-  display: flex;
+  display: var(--files-handoff-display);
   flex: none;
   align-items: center;
 }
@@ -185,11 +175,6 @@
 /* Only a split control needs the extra separation to align Search with Split. */
 .externalActions:has(button[aria-haspopup='menu']) {
   margin-left: 4.5px;
-}
-
-/* The renderer retains a display:contents slot anchor when every contribution returns null. */
-.externalActions:not(:has(:global([data-slot]) > *)) {
-  display: none;
 }
 
 /* The margin plus the header's gap keeps the path 16px clear of reload. */

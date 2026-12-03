@@ -19,12 +19,12 @@ import { PanelFold } from './PanelFold.tsx'
 import { ProjectRow } from './ProjectRow.tsx'
 import { SessionPanel } from './SessionPanel.tsx'
 import { SessionPanelToggle } from './SessionPanelToggle.tsx'
-import { sectionSource } from './sections.ts'
+import { ENVIRONMENT_SECTION_ID, sectionSource } from './sections.ts'
 import type { ProjectRowInjected, SessionPanelInjected, SessionPanelToggleInjected } from './slots.ts'
 import { SessionPanelState } from './visibility.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh, type SessionPanelKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Session panel copy. */
     sessionPanel: SessionPanelKey
@@ -37,8 +37,11 @@ export type {
   SessionPanelSectionEntry, SessionPanelSectionOwnerProps, SessionPanelToggleInjected, SessionPanelToggleProps, SessionPanelVisibility,
 } from './slots.ts'
 
-/** Required services: the slot registry, dictionaries, and the Host facts of the Remote carrier. */
-export const inject = ['slots', 'locale', 'remote']
+/**
+ * Required services: the slot registry, dictionaries, the Host facts of the Remote carrier, and the `uiResponsive`
+ * owner of the panel's `useMediaQuery` prop.
+ */
+export const inject = ['slots', 'locale', 'remote', 'uiResponsive']
 
 /**
  * Client plugin body: register the dictionaries, the fold control and row
@@ -86,12 +89,13 @@ export function apply(ctx: ClientContext): void {
       hooks: { visibility: state.visibility, sections, probes: state.probes },
       createProbeRef: (sessionId, probe) => state.createProbeRef(sessionId, probe),
       closeOverlay: (sessionId) => { state.closeOverlay(sessionId) },
+      moveSection: (id, target, placement) => { sections.move(id, target, placement) },
     }),
   }, SessionPanel))
 
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
     name: 'conversation.session.panel.section',
-    id: 'environment',
+    id: ENVIRONMENT_SECTION_ID,
     order: 0,
     label: () => t('section.environment'),
     children: {

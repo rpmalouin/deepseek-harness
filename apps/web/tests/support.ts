@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Browser, Locator, Page } from 'playwright'
+import type { Browser, Locator, Page, Request } from 'playwright'
 import { expect, vi, type MockInstance } from 'vitest'
 import type { RegionRect } from '@deepseek-ai/dsh-client-web/src/window-drag/regions.ts'
 
@@ -213,12 +213,32 @@ export async function pinBrowserClock(page: Page): Promise<void> {
  * scenarios asserting the Chinese surface advertise
  * {@link ZH_BROWSER_LOCALE} instead. The context uses Asia/Shanghai to preserve
  * the recorded Web user-source timezone independently of the host timezone.
+ * The page {@link startWithSessionPanelHidden | starts with the Session panel hidden}.
  * @param browser - Playwright browser owning the page.
  * @param height - Viewport height; width is fixed to the lane baseline.
  * @returns the initialized page.
  */
 export async function newEnglishPage(browser: Browser, height = 1000): Promise<Page> {
-  return await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+  const page = await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+  await startWithSessionPanelHidden(page)
+  return page
+}
+
+/**
+ * Have a page start with the Session panel's docking turned off, as a reader
+ * who hid the panel has it, unless the origin already stores a choice. At the
+ * lane's baseline width the panel otherwise docks and moves the transcript
+ * aside, which a scenario about the conversation alone does not expect.
+ * @param page - a page that has not navigated yet.
+ */
+export async function startWithSessionPanelHidden(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    try {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, 'false')
+    } catch (_storageUnavailable) {
+      // Documents without storage access, such as about:blank, have no panel to keep hidden.
+    }
+  }, SESSION_PANEL_DOCKING_KEY)
 }
 
 /**
@@ -278,6 +298,15 @@ export async function expandOwningTurnProcess(page: Page, target: Locator): Prom
   const group = target.locator('xpath=ancestor::*[@data-chat-group-key][1]')
   const header = group.locator('[data-process-activity]').first()
   if (await header.isVisible() && await header.getAttribute('aria-expanded') === 'false') await header.click()
+}
+
+/**
+ * Open every visible collapsed program call, including those nested in an opened one.
+ * @param page - page containing the Chat view.
+ */
+export async function expandProgramCalls(page: Page): Promise<void> {
+  const collapsed = page.locator('[data-program-call] > div > [data-disclosure-header] > [aria-expanded="false"]').locator('visible=true')
+  while (await collapsed.count() > 0) await collapsed.first().click()
 }
 
 /** Fail loud on a stale checkout instead of testing yesterday's bundle. */
@@ -462,7 +491,26 @@ export function conversationContextKey(kind: string, id: string): string {
   return `${kind.length}:${kind}${id}`
 }
 
+/**
+ * Resolve on the first-run credential onboarding step's provider-directory
+ * read. The Settings onboarding coordinator mounts that step only after the
+ * first Session-list pull lands and the welcome step finishes, and from then
+ * on it leaves an open Settings panel in place (#9234). Arm it before the
+ * navigation it observes; a page whose Models settings already loaded sends
+ * no such read.
+ * @param page - page about to load an application with automatic credential onboarding.
+ * @returns the read request.
+ */
+export function credentialOnboardingStarted(page: Page): Promise<Request> {
+  return page.waitForRequest(request => new URL(request.url()).pathname === '/api/llm/listConfigurableProviders')
+}
+
 /** Open Settings through the sidebar account menu.
+ * A panel opened before the first Session-list pull lands closes again when
+ * the onboarding coordinator mounts its first-run steps on that pull (#9234),
+ * so a caller that opens Settings right after loading first waits for a state
+ * that follows the pull, such as {@link credentialOnboardingStarted} or the
+ * Session that startup navigation opens.
  * @param page - browser page with the mounted sidebar.
  * @param locale - current UI language.
  */
@@ -479,6 +527,9 @@ export async function openSettings(page: Page, locale: 'en' | 'zh' | 'ja'): Prom
   await trigger.click()
   await page.getByRole('menuitem', { name: labels[locale][1], exact: true }).click()
 }
+
+/** localStorage key of the Session panel's docking preference, which the header toggle flips. */
+export const SESSION_PANEL_DOCKING_KEY = 'dsh.sessionPanel.pinned'
 
 /** The Session panel toggle in the Session header. */
 export function sessionPanelToggle(page: Page): Locator {
@@ -503,7 +554,8 @@ export async function showSessionPanel(page: Page): Promise<Locator> {
   const deadline = Date.now() + 20_000
   while (true) {
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
-    if (await panel.isVisible()) break
+    // A panel playing its exit is still in the page; it does not count as shown.
+    if (await panel.and(page.locator(':not([data-session-panel-motion="exit"])')).isVisible()) break
     if (Date.now() >= deadline) throw new Error('the Session panel did not show')
     await page.waitForTimeout(250)
   }
@@ -514,12 +566,17 @@ export async function showSessionPanel(page: Page): Promise<Locator> {
 }
 
 /**
- * Close the Session panel shown over the conversation with Escape.
+ * Hide the Session panel: with Escape when it shows over the conversation,
+ * and from its toggle when it is docked beside it, which turns docking off
+ * until the toggle shows the panel again.
  * @param page - the page under test.
  */
 export async function dismissSessionPanel(page: Page): Promise<void> {
-  await page.keyboard.press('Escape')
-  await page.locator('[data-session-panel]').waitFor({ state: 'detached' })
+  const panel = page.locator('[data-session-panel]')
+  const presentation = await panel.evaluateAll(elements => elements[0]?.getAttribute('data-session-panel') ?? null)
+  if (presentation === 'docked') await sessionPanelToggle(page).click()
+  else await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
 }
 
 /**

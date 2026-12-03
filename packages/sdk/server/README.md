@@ -41,6 +41,8 @@ The supported commands below are existing Desktop native operations that can exe
 
 `session/query` is the wire entry used by high-level SDK `run()` for strings and content-block arrays. Ordinary inputs retain their blocks and use the existing prompt queue. The full SDK recognizes bare `/compact`, `/permission <preset>` with a non-blank preset, `/plan [off|message]`, and `/goal [objective|clear|edit objective|pause|resume]` identified by their official definition IDs. Bare `/permission` or `/权限`, `/compact extra`, and all other input including `/model` remain ordinary prompts. A missing command also preserves the prompt path; a selected handler's failure never falls back. An unknown preset is a native command error. Encoded image blocks accompany recognized commands through native attachment admission. `session/prompt` remains the low-level queued-input entry without native slash-command routing.
 
+Each ordinary prompt records its user zone on its message source `{ kind: 'user', clientTimeZone }`. An explicit `timeZone` must canonicalize through the same check the Web Host applies; otherwise the request fails with a `TypeError`, which the transport answers as JSON-RPC `-32603`, before a Session is created or input is routed. An omitted `timeZone` samples `Intl.DateTimeFormat().resolvedOptions().timeZone` when that prompt is accepted, not once per process. A sampled value that does not canonicalize, such as `+00:00` under `TZ=GMT` or `Etc/Unknown`, records no zone and does not fail the prompt. The source carries no `rpcId` because the SDK has no Web submission identity. Native commands record no zone, like Web command execution.
+
 Host and Desktop adapters share `dsh-commands/builtin` for definition identity and English/Chinese aliases. The aliases `/压缩`, `/权限`, `/计划`, and `/目标` follow their official definitions after renaming; execution uses the current registered name. Exact names take precedence, but an unrelated same-name definition is not an SDK builtin and remains an ordinary prompt. Other builtin capabilities remain outside the SDK command set.
 
 The first text block supplies the complete command line; encoded images may precede or follow it. When that line matches a supported command, it must be the only text block and every other block must be an encoded image. Additional text blocks, durable image references, and other content types reject with a JSON-RPC error before execution or enqueue, without prompt fallback. Ordinary prompts preserve all block content and ordering. Empty arrays and arrays containing only blank text are rejected; image-only input is allowed.
@@ -66,6 +68,7 @@ The plugin creates one agent per `sessionId` on first use. A registered model ad
 | Field | Default | Meaning |
 |---|---|---|
 | `maxTokensAsSuccess` | `false` | Report max-token turn/subagent termination as a successful SDK result |
+| `startupWaitMs` | `0` | Longest `initialize` wait, in milliseconds, for startup work that finishes after Loader settlement; `0` skips the wait |
 
 The profile composition owns each root agent's tools. `input`, `output`, and `exit` are runtime-only transport hooks for tests; production uses process stdio and `process.exit`. The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-sdk-jsonrpc-server) is the exhaustive source for every accepted field.
 
@@ -75,7 +78,7 @@ Stdout carries only JSON-RPC frames, so clients can parse every byte; diagnostic
 
 ### What SDK clients can do
 
-`initialize` is the runtime-readiness boundary: when the server is mounted by a Loader composition, it waits for the current plugin tree to settle before replying, so async sibling capabilities such as initial MCP tool discovery are visible to the first prompt. The handshake returns the wire-stable identity `deepseek-harness-sdk-runtime`. The server validates the provider/model route and optional non-empty `reasoningEffort` through the selected adapter before it stores them; omission stores no effort, so the model retains its own default. An optional positive `maxTokens` becomes the request output cap of each SDK-created agent and its in-process descendants, while omission applies the selected adapter or provider route default. JSON-RPC requests may dispatch concurrently, so `session/prompt` rejects until one `initialize` has completed successfully; clients must await the handshake before sending prompts. An accepted prompt queues one identified user message and immediately returns `{ messageId }`; the server then streams every durable fact as `session.event` and every whole-agent lifecycle transition as `session.status`. It does not assign an assistant message or `turn/end` to a prompt, and independent requests may enqueue more work on the same session. Persistence roots and persona come from the surrounding composition.
+`initialize` is the runtime-readiness boundary: when the server is mounted by a Loader composition, it waits for the current plugin tree to settle before replying, so async sibling capabilities such as initial MCP tool discovery are visible to the first prompt. Startup work that finishes after Loader settlement gets a separate wait of at most `startupWaitMs` after route validation: when the composition provides [`mcpManager`](../../mcp/mcp-manager/README.md), whose servers connect after Loader settlement, the server waits until `whenSettled()` reports that no managed server is in its first connection attempt. A server that connects within that time contributes its tools to the first prompt; a failed attempt also ends the wait. When the wait runs out, `initialize` still succeeds and logs the servers still connecting to stderr; their tools join the tool list when they connect. Keep `startupWaitMs` below the clients' handshake timeouts, which also cover runtime startup. The handshake returns the wire-stable identity `deepseek-harness-sdk-runtime`. The server validates the provider/model route and optional non-empty `reasoningEffort` through the selected adapter before it stores them; omission stores no effort, so the model retains its own default. An optional positive `maxTokens` becomes the request output cap of each SDK-created agent and its in-process descendants, while omission applies the selected adapter or provider route default. JSON-RPC requests may dispatch concurrently, so `session/prompt` rejects until one `initialize` has completed successfully; clients must await the handshake before sending prompts. An accepted prompt queues one identified user message and immediately returns `{ messageId }`; the server then streams every durable fact as `session.event` and every whole-agent lifecycle transition as `session.status`. It does not assign an assistant message or `turn/end` to a prompt, and independent requests may enqueue more work on the same session. Persistence roots and persona come from the surrounding composition.
 
 `session/wait` observes an existing SDK-owned session through managed descendant completion and any resulting root turns. It rejects unknown or retired roots, never creates a session, and responds after the root stays idle across the descendant check. Idle children with parked inbox messages remain resident but do not delay this response; later waking input can resume them. Session notifications emitted before completion precede the response on the stdio transport. A live Agent failure remains associated with that exact session until a later committed `turn/end` accounts for the outcome; otherwise the wait rejects, including when the failure preceded the wait request. Errors already represented by a terminal remain in Session events, and later successful activity clears an earlier live failure.
 
@@ -87,6 +90,19 @@ An initialized client advertising `capabilities.userQuestions` handles questions
 ### Shutdown and exit
 
 The plugin answers `shutdown`, flushes the response, disposes the root context so SDK-owned agents, subscriptions, and persistence reach quiescence, then exits 0. EOF and signal exits belong to the app bin, which also disposes the root context. Unloading only this plugin stops serving without exiting the process.
+
+### Requests for a disposed agent
+
+A request for a session whose agent has left the agent registry fails with `session agent was disposed outside the server: <sessionId>; <context>`. The context states what the server observed:
+
+| Context | Meaning |
+|---|---|
+| `the runtime is shutting down; last process event before teardown: <event> at <time>` | The whole runtime is being disposed. `<event>` is `SIGTERM`, `SIGINT`, `uncaught exception: <first line>`, `unhandled rejection: <first line>`, or `stdin closed`. It is the last such event seen before disposal began, not an established cause. |
+| `the runtime is shutting down; no process event was observed before teardown` | The whole runtime is being disposed and none of those events preceded it. |
+| `the SDK server is shutting down` | This plugin is unloading or answering `shutdown`. |
+| `the agent loop was unloaded at <time> while the runtime keeps running; first plugin unloading at that time: "<name>"` | Only the agent loop went away; the process stays up. `<name>` is the plugin whose unload began first among those in progress, usually the agent loop or a service it requires; when unloads overlap it can be an unrelated plugin. The time and plugin are omitted when the server did not observe the removal. |
+
+A signal or an unhandled rejection is recorded only when another listener already handles that event, so mounting this plugin never changes whether the process terminates. Failure text is the first line of the message, at most 200 characters, or `<unprintable>` for a value without a string form; the full report stays on stderr.
 
 -----
 
@@ -107,6 +123,7 @@ The plugin is a thin presentation adapter: [`HarnessSdkJsonRpcServer`](src/serve
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `Config` schema, stdio wiring, request dispatch, shared shutdown/exit task |
+| [`src/process-events.ts`](src/process-events.ts) | Record of the last signal, fatal failure, or input end seen before runtime teardown |
 | [`src/user-questions.ts`](src/user-questions.ts) | Native question adapter: host forwarding, answer validation, cancellation |
 | [`src/server.ts`](src/server.ts) | `HarnessSdkJsonRpcServer`: protocol methods, per-session agent creation, lifecycle subscriptions, teardown |
 
@@ -142,7 +159,7 @@ Read these pages when the plugin contract is not enough. They move from the wire
 
 #### What the model sees
 
-Ordinary `session/query` input and accepted `session/prompt` content enter a user message with their original block order. Ordinary input enters the prompt queue without reapplying permission defaults. Inline `SdkEncodedImageBlock` values are validated and committed through the composition's attachment store first, so the session log retains content-addressed image references rather than base64 bytes. This package adds no system-prompt prose or tool schema; those come from the other plugins in the composition.
+Ordinary `session/query` input and accepted `session/prompt` content enter a user message with their original block order. Ordinary input enters the prompt queue without reapplying permission defaults. Inline `SdkEncodedImageBlock` values are validated and committed through the composition's attachment store first, so the session log retains content-addressed image references rather than base64 bytes. This package adds no system-prompt prose or tool schema; those come from the other plugins in the composition. A mounted [`time-context`](../../context/time-context/README.md#model-experience) reads the recorded zone, so a prompt with zone `UTC` produces `Browser time zone for this request: UTC. Interpret otherwise-unqualified dates and times in this zone.`, and a prompt without one produces the `unavailable` policy.
 
 #### Token effect
 
@@ -216,7 +233,7 @@ Goal-round messages and tool results append to retained history under the native
 These limits define when the plugin needs special operational care. They are current package constraints, not a comparison with other serving approaches or a task backlog.
 
 - **The wire has no per-session close or prompt-cancel method** — SDK-created agents remain live until process shutdown.
-- **There is no per-prompt result** — `MessageId` identifies inbox admission only; clients that own an automation interval must define and observe that interval themselves.
+- **There is no per-prompt result** — `MessageId` identifies inbox admission only. Clients that own an automation interval must define and observe it themselves. If a turn fails before the claimed prompt's step starts, the prompt returns to the head of the queue and runs on the next prompt. The wire has no queue-management method to remove it.
 - **stdout purity is deployment-enforced** — a surrounding config can still load a stdout logger and corrupt the JSON-RPC channel; this plugin does not inspect or veto sibling loggers.
 - **Automatic adapter mounting is DeepSeek-specific** — `initialize` can reuse any pre-registered model adapter, but its only fallback mounts the DeepSeek adapter.
 

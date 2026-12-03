@@ -498,6 +498,8 @@ async function seedWorkspace(scenario: HeadlessScenario, cwd: string): Promise<v
 
 const WORKTREE_CHECKOUT_FILTER = "printf 'FILTERED CHECKOUT CONTENT\\n'"
 const WORKTREE_CHECKOUT_ATTRIBUTES = 'tracked.txt filter=dsh-snapshot-checkout\n'
+/** The `.git` file of a checkout in the default worktree pool. */
+const WORKTREE_GIT_POINTER = /^\.agents\/worktrees\/[^/]+\/\.git$/
 
 const workspaceSetups: Record<string, (cwd: string) => Promise<void>> = {
   async 'readonly-patch-directory'(cwd) {
@@ -842,9 +844,15 @@ function verifyMcpError(log: string, secret: string, oauth: boolean): void {
     const headers = prefix.flatMap(event => event.type === 'request/header' ? [event.data.header] : [])
     expect(headers[0]?.tools?.some(tool => tool.name === 'mcp__protected__ping')).toBe(true)
     expect(headers.at(-1)?.tools?.some(tool => tool.name === 'mcp__protected__ping')).toBe(false)
-    expect(log).toContain('MCP_AUTHORIZED_INSTRUCTION')
     const system = messages.filter(message => message?.role === 'system')
-    expect(JSON.stringify(system)).not.toContain('MCP_AUTHORIZED_INSTRUCTION')
+    expect(system).toHaveLength(2)
+    expect(JSON.stringify(system[0])).toContain('MCP_AUTHORIZED_INSTRUCTION')
+    // Losing authorization keeps the server's section registered with empty text, admitted under its notice.
+    const update = system[1]!
+    const section = update.source.sections?.find(candidate => candidate.name === 'mcp:protected')
+    expect(section).toMatchObject({ state: 'active', noticeIndex: [expect.any(Number)] })
+    expect(update.content.map(block => block.type === 'text' ? block.text : undefined))
+      .toEqual(['The earlier instructions supplied by MCP server "protected" no longer apply.', ''])
   }
 }
 
@@ -852,7 +860,7 @@ function verifyNoMcpServers(log: string, ptc: boolean): void {
   const events = parseSessionLog(log)
   const headers = events.flatMap(event => event.type === 'request/header' ? [event.data.header] : [])
   const prompts = events.flatMap(event => event.type === 'system/message'
-    ? event.data.message.content.filter(block => block.type === 'text').map(block => block.text) : [])
+    ? [event.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('')] : [])
   expect(headers.length).toBeGreaterThan(0)
   expect(prompts.length).toBeGreaterThan(0)
   for (const header of headers) {
@@ -942,6 +950,15 @@ async function verifyWorktree(log: string, cwd: string): Promise<void> {
   ])
 }
 
+/** Verify in Git that the Session's commit landed on the worktree's branch and left the source checkout's branch where it was. */
+function verifyWorktreeCommit(cwd: string): void {
+  const checkout = join(cwd, '.agents', 'worktrees', 'committing')
+  expect(snapshotGit(checkout, ['log', '-1', '--format=%s'])).toBe('Add note')
+  expect(snapshotGit(cwd, ['show', '--format=', '--name-only', 'refs/heads/committing'])).toBe('note.txt')
+  expect(snapshotGit(cwd, ['rev-parse', 'refs/heads/committing~1'])).toBe(snapshotGit(cwd, ['rev-parse', 'refs/heads/main']))
+  expect(snapshotGit(checkout, ['status', '--porcelain=v1'])).toBe('')
+}
+
 /** Exercise provider-cwd adoption through the shipped launcher without normalizing away the observation. */
 async function verifyProviderCwdResume(
   scenario: HeadlessScenario,
@@ -1009,8 +1026,11 @@ async function verifyProviderCwdResume(
   }
 }
 
-async function verifyHeaders(scenario: HeadlessScenario, actualLogs: readonly SessionLog[], ctx: NormalizeContext): Promise<void> {
+async function verifyHeaders(
+  scenario: HeadlessScenario, actualLogs: readonly SessionLog[], ctx: NormalizeContext, expectedLogs: readonly string[],
+): Promise<void> {
   const pin = pinOf(scenario)
+  const expectedContext = contextOf(expectedLogs)
   const fixture = await readFile(join(pin.dir, await primaryFixtureFile(pin.dir)), 'utf8')
   const pinned = normalizedHeaders(fixture, fixtureContext(fixture))
   const changes = pin.manifest.header.changes ?? 0
@@ -1042,25 +1062,42 @@ async function verifyHeaders(scenario: HeadlessScenario, actualLogs: readonly Se
 
   for (const [logIndex, log] of actualLogs.entries()) {
     const headers = normalizedHeaders(log.content, ctx)
+    const childHeaders = logIndex === 0 ? [] : normalizedHeaders(expectedLogs[logIndex]!, expectedContext)
     const prompts = normalizedSystemPrompts(log.content, ctx)
+    const promptChanges = scenario.manifest.header.promptChanges ?? pin.manifest.header.promptChanges ?? 0
     if (headers.length > 0) {
       expect(systemPromptPrecedesRequests(log.content), `${scenario.name}: a system/message precedes the first request/header`).toBe(true)
       expect(prompts.length, `${scenario.name}: system/message count`)
-        .toBe(1 + (logIndex === 0 ? pin.manifest.header.promptChanges ?? 0 : 0))
+        .toBe(logIndex === 0 ? 1 + (promptChanges)
+          : normalizedSystemPrompts(expectedLogs[logIndex]!, expectedContext).length)
     }
     for (const [index, header] of headers.entries()) {
       const selectedSchemas = childSchemas.get(logIndex)?.[index]
       const base = reconstructed[index] ?? reconstructed[0]
-      const expected = selectedSchemas === undefined ? base : { ...base as JsonObject, tools: selectedSchemas }
+      // Child model choices are pinned by their complete Session; shared pins own prompt and tool declarations.
+      const configured = logIndex === 0 ? base : { ...base as JsonObject, config: (childHeaders[index] as JsonObject).config }
+      const expected = selectedSchemas === undefined ? configured : { ...configured as JsonObject, tools: selectedSchemas }
       expect(header, `${scenario.name}: request header ${index + 1}`).toEqual(expected)
     }
     if (prompts.length > 0) {
       expect(
         formatSystemPromptSnapshot(prompts[0] as string, prompts.slice(1)),
         `${scenario.name}: system prompts`,
-      ).toBe(childPrompts.get(logIndex) ?? prompt)
+      ).toBe(childPrompts.get(logIndex) ?? leadingPromptSections(prompt, logIndex === 0 ? promptChanges : 0))
     }
   }
+}
+
+/**
+ * Keep the pinned prompt sidecar through change `changes`; a scenario that declares fewer prompt changes than its pin
+ * compares against that leading part.
+ * @param prompt - complete pinned prompt sidecar.
+ * @param changes - prompt changes the scenario declares.
+ * @returns the sidecar text before change `changes + 1`.
+ */
+function leadingPromptSections(prompt: string, changes: number): string {
+  const end = prompt.indexOf(`\n<!-- system/message change ${changes + 1} -->`)
+  return end < 0 ? prompt : prompt.slice(0, end)
 }
 
 describe('headless recorded-session snapshots', () => {
@@ -1399,7 +1436,7 @@ describe('headless recorded-session snapshots', () => {
       const spillRoot = await mkdtemp(join(tmpdir(), 'acp-snap-spill-'))
       const fixturePath = join(scenario.dir, fixtureFiles[0] ?? sessionFixtureName(0, SESSION_FORMAT_VERSION))
       const locatorRoot = snapshotSpillRoot(fixturePath)
-      const mcpDemo = ['plugin-manager-mcp', 'mcp-template-error', 'mcp-oauth-error', 'mcp-tool-loading', 'linear-plugin', 'notion-plugin'].includes(scenario.name)
+      const mcpDemo = ['plugin-manager-mcp', 'mcp-template-error', 'mcp-oauth-error', 'mcp-tool-loading', 'linear-plugin', 'notion-plugin', 'tencent-docs-plugin'].includes(scenario.name)
         ? await startHttpMcpFixture({ rejectToolCalls: scenario.name === 'mcp-template-error', authorizationFailure: scenario.name === 'mcp-oauth-error' }) : undefined
       let result: Awaited<ReturnType<typeof runLoaderSmoke>>
       try {
@@ -1442,7 +1479,7 @@ describe('headless recorded-session snapshots', () => {
               ? {}
               : { DSH_PERMISSION_MODE: scenario.manifest.permission }),
             ...scenario.manifest.environment,
-            ...(scenario.name === 'mcp-resources' || scenario.name === 'mcp-resources-ptc' ? {
+            ...(scenario.manifest.composition === 'mcp-resources' || scenario.manifest.composition === 'mcp-resources-ptc' ? {
               DSH_MCP_RESOURCES_FIXTURE: join(repoRoot, 'packages/mcp/mcp-client/tests/fixtures/resources-server.ts'),
             } : {}),
             NODE_OPTIONS: [process.env.NODE_OPTIONS, '--disable-warning=ExperimentalWarning'].filter(Boolean).join(' '),
@@ -1527,6 +1564,12 @@ describe('headless recorded-session snapshots', () => {
               expect(mcpDemo.authorization).toEqual([])
               expect(actualLogs[0]!.content).not.toContain('mcp__notion__ping')
             }
+            if (scenario.name === 'tencent-docs-plugin' && mcpDemo !== undefined) {
+              // Without a saved grant the Tencent Docs server is never contacted. The committed tool-schemas sidecar pins
+              // the absent tools; the transcript check below only guards the recorded text.
+              expect(mcpDemo.authorization).toEqual([])
+              expect(actualLogs[0]!.content).not.toContain('mcp__tencent-docs__ping')
+            }
             if (scenario.name === 'toolcall-unused-args') {
               const events = parseSessionLog(actualLogs[0]!.content)
               const results = events.flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
@@ -1550,18 +1593,53 @@ describe('headless recorded-session snapshots', () => {
               const log = actualLogs[0]!.content
               const results = parseSessionLog(log).flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
               if (scenario.name === 'office-progressive-native') {
-                // office_render refuses a render for a model route without image input.
+                // document_render refuses a render for a model route without image input.
                 const render = results.pop()
                 expect(render?.isError).toBe(true)
                 expect(render?.content).toEqual([{
                   type: 'text', text: expect.stringMatching(/^Error: cannot render ".+[\\/]report\.docx": model "deepseek-v4-flash" does not accept images$/u),
                 }])
               }
-              expect(results).toHaveLength(2)
+              expect(results).toHaveLength(1)
               expect(results.every(result => result.isError === false)).toBe(true)
-              expect(log).toContain('# Office task routing')
+              expect(log).toContain('# Office tasks')
             }
-            if (scenario.name === 'advanced-toolchain') verifyAdvancedToolchain(actualLogs)
+            if (scenario.name === 'complete-prompt-in-history') {
+              const events = parseSessionLog(actualLogs[0]!.content)
+              const systems = events.filter(event => event.type === 'system/message')
+              expect(systems.map(event => event.surfaceOp)).toEqual(['append', 'append', 'append', 'append'])
+              expect(systems.map(event => event.data.message.source.complete === true)).toEqual([false, true, true, false])
+              expect(events.filter(event => event.type === 'system/message' || event.type === 'tool/result')
+                .map(event => event.type)).toEqual([
+                'system/message', 'tool/result', 'system/message', 'tool/result',
+                'system/message', 'tool/result', 'system/message',
+              ])
+              const sections = systems.map(event => event.data.message.source.sections?.map(section => section.name))
+              expect(sections[1]).toEqual(['snapshot:complete'])
+              expect(sections[2]).toEqual(['snapshot:complete'])
+              expect(sections[3]?.filter(name => name !== 'snapshot:complete')).toEqual(sections[0])
+              expect(systems[3]!.data.message.source.sections?.find(section => section.name === 'snapshot:complete'))
+                .toMatchObject({ name: 'snapshot:complete', state: 'retired' })
+            }
+            if (scenario.manifest.composition === 'advanced-toolchain') verifyAdvancedToolchain(actualLogs)
+            if (scenario.name === 'subagent-durable-model-selection') {
+              const parentEvents = parseSessionLog(actualLogs[0]!.content)
+              const results = parentEvents.filter(event => event.type === 'tool/result').map(event => event.data.message)
+              expect(results.map(message => message.isError), JSON.stringify(results.map(message => message.content))).toEqual([false])
+              expect(actualLogs).toHaveLength(3)
+              const childEvents = parseSessionLog(actualLogs[1]!.content)
+              expect(childEvents.filter(event => event.type === 'request/header').map(event => event.data.header.config.model))
+                .toEqual(['deepseek-v4-pro', 'deepseek-v4-flash'])
+              expect(childEvents.filter(event => event.type === 'turn/end').map(event => event.data.reason.kind))
+                .toEqual(['completed', 'completed'])
+              // The maintenance restoration records the resume marker and resume-time policy facts, then the choice.
+              const legacyEvents = parseSessionLog(actualLogs[2]!.content)
+              expect(legacyEvents.map(event => event.type)).toEqual([
+                'subagent/descriptor', 'session/end-seed', 'permission/preset', 'sandbox/mode', 'approval/policy', 'model/selection',
+              ])
+              expect(legacyEvents[0]?.data).toEqual({ version: 3, mode: 'continuable', provider: 'spawn', label: 'Legacy child' })
+              expect(legacyEvents.at(-1)?.data).toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-flash' })
+            }
             if (scenario.name === 'subagent-depth-two-rejection') {
               expect(actualLogs).toHaveLength(3)
               const leaf = actualLogs[2]!
@@ -1577,11 +1655,11 @@ describe('headless recorded-session snapshots', () => {
             if (scenario.name === 'session-query-spill') {
               await verifySessionQuerySpill(actualLogs[0]!.content, spillRoot, locatorRoot)
             }
-            if (scenario.name === 'mcp-resources' || scenario.name === 'mcp-resources-ptc') {
-              verifyMcpResources(actualLogs[0]!.content, scenario.name === 'mcp-resources-ptc')
+            if (scenario.manifest.composition === 'mcp-resources' || scenario.manifest.composition === 'mcp-resources-ptc') {
+              verifyMcpResources(actualLogs[0]!.content, scenario.manifest.composition === 'mcp-resources-ptc')
             }
-            if (scenario.name === 'mcp-empty' || scenario.name === 'mcp-empty-ptc') {
-              verifyNoMcpServers(actualLogs[0]!.content, scenario.name === 'mcp-empty-ptc')
+            if (scenario.manifest.composition === 'mcp-empty' || scenario.manifest.composition === 'mcp-empty-ptc') {
+              verifyNoMcpServers(actualLogs[0]!.content, scenario.manifest.composition === 'mcp-empty-ptc')
             }
             if (scenario.name === 'provider-cwd') {
               if (model === undefined) throw new Error('provider-cwd resume requires a recorded model')
@@ -1595,12 +1673,13 @@ describe('headless recorded-session snapshots', () => {
             if (scenario.name === 'worktree') {
               await verifyWorktree(actualLogs[0]!.content, await realpath(cwd))
             }
+            if (scenario.name === 'worktree-commit') verifyWorktreeCommit(await realpath(cwd))
             finalWorkspace = await captureWorkspaceSnapshot(cwd, {
               ignoredRootEntries: ignoredWorkspaceEntries,
             })
-            if (scenario.name === 'worktree') {
-              // The linked checkout's .git pointer contains the temporary source path; Git assertions verify it separately.
-              finalWorkspace = finalWorkspace.filter(entry => entry.path !== '.agents/worktrees/isolated/.git')
+            if (scenario.manifest.workspace?.setup === 'git-worktree') {
+              // A linked checkout's .git pointer contains the temporary source path; Git assertions verify it separately.
+              finalWorkspace = finalWorkspace.filter(entry => !WORKTREE_GIT_POINTER.test(entry.path))
             }
           },
         })
@@ -1661,7 +1740,7 @@ describe('headless recorded-session snapshots', () => {
           : records(expectedSnapshots[index] as string)
         expect(actualRecords, `${scenario.name}: session ${index}`).toEqual(expectedRecords)
       }
-      await verifyHeaders(scenario, actualLogs, actualContext)
+      await verifyHeaders(scenario, actualLogs, actualContext, expected)
 
       if (initialWorkspace === undefined || finalWorkspace === undefined) {
         throw new Error(`${scenario.name}: workspace was not captured around the profile run`)

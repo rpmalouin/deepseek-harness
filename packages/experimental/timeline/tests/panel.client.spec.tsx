@@ -21,7 +21,7 @@ import type { TreeTransferActions } from '../src/client/TreeTransfer.tsx'
 import checkpoint from './checkpoint.timeline.json' with { type: 'json' }
 import { treeId } from '../src/records.ts'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   MarkdownText: ({ text }: { text: string }) => <div>{text}</div>,
   Button: forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement>>((props, ref) => (
     <button {...props} ref={ref} />
@@ -636,9 +636,9 @@ describe('the Task Tree and Timeline tabs', () => {
     // the same locale instead of the host ICU locale, which differs across CI runners.
     const shown = (at: number) => new Date(at).toLocaleString('en')
     expect(titles).toEqual([
-      'Task Tree: Review release',
-      'Review release · Verify behavior',
       `Level 1 · 1m: ${shown(report.start)} – ${shown(report.end)}`,
+      'Review release · Verify behavior',
+      'Task Tree: Review release',
     ])
     expect(screen.getByText(en.controlWaiting)).toBeTruthy()
     expect(screen.getByText('The saved result is verified.')).toBeTruthy()
@@ -689,6 +689,20 @@ describe('the Task Tree and Timeline tabs', () => {
     rerender(<Fixture value={{ ...view, reports: [placeholder, report] }} />)
     expect(screen.getByRole('tab', { name: en.reports }).textContent).toBe(`${en.reports}1`)
   })
+  it('orders the session history by creation time, newest first, with the later-saved discussion first on a tie', () => {
+    const note = (text: string, createdAt: number) => annotationSchema.parse({
+      id: randomUUID(), target: { kind: 'tree', tree: tree.id }, text, createdAt, reply: null,
+    })
+    const annotations = [note('Newest', now + 9), note('Imported old', now - 9), note('Tie saved first', now), note('Tie saved last', now)]
+    const { container } = render(<Fixture value={{ ...view, annotations }} />)
+    const history = container.querySelector<HTMLDetailsElement>('.timeline-discussion-history')
+    if (history === null) throw new Error('Missing request history')
+    history.open = true
+    fireEvent(history, new Event('toggle'))
+    expect([...history.querySelectorAll('.timeline-annotation')].map(item => item.lastElementChild?.textContent)).toEqual([
+      'Newest', 'Tie saved last', 'Tie saved first', 'Imported old',
+    ])
+  })
   it('omits empty request history from both main pages', () => {
     render(<Fixture />)
     expect(screen.queryByText(en.discussionHistory)).toBeNull()
@@ -714,10 +728,10 @@ describe('the Task Tree and Timeline tabs', () => {
     }))
     const { container } = render(<Fixture value={{ ...view, annotations, reports: [archived] }} initial={{ historyOpen: true }} />)
     const labels = [...container.querySelectorAll('.timeline-annotation-target')].map(node => node.textContent)
-    expect(labels.slice(0, 3)).toEqual([
-      `Task Tree: ${en.detailUnavailable}`, ` · ${en.detailUnavailable}`, en.detailUnavailable,
+    expect(labels.slice(2)).toEqual([
+      en.detailUnavailable, ` · ${en.detailUnavailable}`, `Task Tree: ${en.detailUnavailable}`,
     ])
-    expect(labels[3]).toContain('Level 1 · 2m: ')
+    expect(labels[1]).toContain('Level 1 · 2m: ')
     expect(screen.getByText(en.controlDeliveryUnknown)).toBeTruthy()
     expect(screen.getByRole('group', { name: en.pausePending }).getAttribute('data-tooltip')).toContain(en.controlDeliveryUnknown)
   })
@@ -999,18 +1013,23 @@ describe('the Task Tree and Timeline tabs', () => {
     }
     const { rerender } = render(<Fixture value={paused} />)
     const resume = screen.getByRole('button', { name: en.resumePending }) as HTMLButtonElement
-    expect(resume.querySelector('[data-icon=play]')).not.toBeNull()
+    expect(resume.textContent).toBe('…')
     expect(resume.disabled).toBe(true)
     fireEvent.click(resume)
     expect(requestTask).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /Verify behavior\s*Paused/ }))
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.resumePending }).disabled).toBe(true)
+    const taskResume = screen.getByRole<HTMLButtonElement>('button', { name: en.resumePending })
+    expect(taskResume.disabled).toBe(true)
+    expect(taskResume.textContent).toBe(en.resumePending)
+    expect(taskResume.querySelector('[data-icon=play]')).not.toBeNull()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: en.addAnnotation }).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: en.back }))
     expect(screen.getByRole<HTMLButtonElement>('button', { name: en.resumePending }).disabled).toBe(true)
     rerender(<Fixture value={paused} time={now + 180000} />)
     const retry = screen.getByRole('button', { name: en.retryResume }) as HTMLButtonElement
     expect(retry.disabled).toBe(false)
+    expect(retry.dataset.retry).toBe('true')
+    expect(retry.querySelector('.timeline-playback-retry')).not.toBeNull()
     expect(requestTask).not.toHaveBeenCalled()
     fireEvent.click(retry)
     await waitFor(() => { expect(requestTask).toHaveBeenCalledOnce() })
@@ -1029,6 +1048,9 @@ describe('the Task Tree and Timeline tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: /Verify behavior\s*Active/ }))
     const retry = screen.getByRole('button', { name: en.retryPause }) as HTMLButtonElement
     expect(retry.disabled).toBe(false)
+    expect(retry.dataset.retry).toBe('true')
+    expect(retry.textContent).toBe(en.retryPause)
+    expect(retry.querySelector('.timeline-playback-retry')).toBeNull()
     expect(retry.querySelector('[data-icon=pause]')).not.toBeNull()
     expect(screen.getByText(en.controlAnswered)).toBeTruthy()
     expect(screen.getByText('Active')).toBeTruthy()
@@ -1058,6 +1080,7 @@ describe('the Task Tree and Timeline tabs', () => {
     )
     expect(screen.getByText(en.controlApplied)).toBeTruthy()
     expect(screen.queryByText(en.controlAnswered)).toBeNull()
+    expect(screen.getByRole('button', { name: en.resumeTask }).hasAttribute('data-retry')).toBe(false)
     expect(
       screen.getByRole('button', { name: en.resumeTask }).querySelector('[data-icon=play]'),
     ).not.toBeNull()
@@ -1066,7 +1089,8 @@ describe('the Task Tree and Timeline tabs', () => {
     const { rerender } = render(<Fixture />)
     const treeRef: unknown = expect.objectContaining({ id: 'release' })
     const pause = screen.getByRole('button', { name: en.pausePlan })
-    expect(pause.textContent).toBe(en.pauseTask)
+    expect(pause.querySelector('[data-icon=pause]')).not.toBeNull()
+    expect(pause.textContent).toBe('')
     expect(pause.parentElement?.nextElementSibling?.getAttribute('role')).toBe('progressbar')
     fireEvent.click(pause)
     await waitFor(() => {
@@ -1367,14 +1391,16 @@ describe('the Task Tree and Timeline tabs', () => {
     for (const line of parent.summary.progress) expect(screen.getByText(line)).toBeTruthy()
     expect(screen.getByText(/Agent work time: 45s/)).toBeTruthy()
     fireEvent.click(screen.getByText(/Included reports/))
-    fireEvent.click(screen.getByRole('button', { name: 'Recovery works after restart.' }))
+    const childButton = screen.getByRole('button', { name: /^Recovery works after restart\./ })
+    expect(childButton.querySelector('time')?.dateTime).toBe('PT60S')
+    fireEvent.click(childButton)
     expect(screen.getByText('Check the backup too.')).toBeTruthy()
     expect(screen.queryByText('Check plan scope.')).toBeNull()
     expect(screen.queryByText('Recovery checks passed.')).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Back' }))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.getByText('Recovery checks passed.')).toBeTruthy()
-    const childLink = screen.getByRole('button', { name: 'Recovery works after restart.' })
+    const childLink = screen.getByRole('button', { name: /^Recovery works after restart\./ })
     expect(document.activeElement).toBe(childLink)
     expect(childLink.closest('details')?.open).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))

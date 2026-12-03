@@ -1,6 +1,6 @@
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     timeline: TimelineKey
   }
@@ -136,7 +136,8 @@ export const en = {
   settingsUnavailable: 'Timeline settings are unavailable. Enable the plugin, then reconnect.',
   settingsReadOnly: 'This profile’s configuration is read only.',
   language: 'Task and report language',
-  languageHint: 'Applies to new task text and reports. Follow app uses the Harness display language.',
+  languageHint:
+    'Applies to new task text and reports. Follow app uses the Harness display language. Follow chat lets the agent choose the language from the conversation.',
   progressDecimalsHint: 'Sets the number of decimal places shown for progress.',
   segmentedProgressHint: 'Shows completed, active, pending and blocked work as separate parts of the progress bar.',
   replaceTodoHint: 'Uses Timeline task trees in place of Todo tools in this profile.',
@@ -144,6 +145,7 @@ export const en = {
   autoOpenSidebarHint:
     'Opens the sidebar when the first task tree appears in a session and the window is wider than 768 px. You can still open it from the progress bar.',
   followAppLanguage: 'Follow app',
+  followChatLanguage: 'Follow chat',
   progressDecimals: 'Progress decimal places',
   minutes: 'min',
   underSecond: '<1s',
@@ -203,13 +205,12 @@ export const en = {
   annotationRequest:
     'At a safe checkpoint, address the user’s message. Save the outcome with timeline_reply using the reply reference, then continue ongoing work.',
   taskControls: 'Work controls',
-  taskControlsHint:
-    'Posts a request to the conversation; the agent handles it after its current step. To stop right away, use the Stop button on the composer.',
+  taskControlsHint: 'Handled after the current step.',
   pausePending: 'Pause requested',
   resumePending: 'Continue requested',
   retryPause: 'Request pause again',
   retryResume: 'Request continue again',
-  controlWaitingHint: 'Request saved. Awaiting a recorded plan update.',
+  controlWaitingHint: 'Awaiting plan update.',
   controlUnconfirmedHint:
     'State is not confirmed. Check the conversation and saved reply before sending another request.',
   controlDeliveryUnknown: 'Delivery unconfirmed',
@@ -219,7 +220,7 @@ export const en = {
   controlAnswered: 'Replied, state unchanged',
   controlSuperseded: 'Replaced by a newer request',
   controlUnavailable: 'Task no longer in the plan',
-  discussionHistory: 'Discussion history',
+  discussionHistory: 'All discussions in this session',
   taskHistory: 'Change history',
   emptyTaskHistory: 'No changes recorded.',
   controlReplyRequest:
@@ -360,7 +361,7 @@ export const zh: Record<TimelineKey, string> = {
   settingsUnavailable: '时间线设置不可用，请启用插件后重新连接',
   settingsReadOnly: '当前配置为只读',
   language: '任务与报告语言',
-  languageHint: '用于新任务文本和报告。跟随应用时使用 Harness 的界面语言',
+  languageHint: '用于新任务文本和报告。跟随应用时使用 Harness 的界面语言，跟随对话时由智能体根据对话选择语言',
   progressDecimalsHint: '设置进度显示的小数位数',
   segmentedProgressHint: '在进度条中分别显示已完成、进行中、待开始和已阻塞的工作',
   replaceTodoHint: '在当前配置的会话中，用时间线任务树替代待办工具',
@@ -368,6 +369,7 @@ export const zh: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     '窗口宽度超过 768 像素时，会话中出现第一棵任务树会自动打开侧栏。也可从进度条手动打开。',
   followAppLanguage: '跟随应用',
+  followChatLanguage: '跟随对话',
   progressDecimals: '进度小数位数',
   minutes: '分钟',
   underSecond: '不到 1 秒',
@@ -423,12 +425,12 @@ export const zh: Record<TimelineKey, string> = {
   annotationSaveFailed: '未能确认是否保存，草稿已保留；重试前请先检查讨论列表',
   annotationRequest: '请在安全节点处理用户留言，使用回复引用通过 timeline_reply 保存结果，然后继续当前工作。',
   taskControls: '工作控制',
-  taskControlsHint: '会在对话里发一条请求，智能体做完手头这一步后处理。要马上停下，请用输入框上的停止按钮',
+  taskControlsHint: '智能体完成当前步骤后处理',
   pausePending: '等待暂停确认',
   resumePending: '等待继续确认',
   retryPause: '再次请求暂停',
   retryResume: '再次请求继续',
-  controlWaitingHint: '请求已发出，等智能体处理',
+  controlWaitingHint: '等待计划更新',
   controlUnconfirmedHint: '尚未确认状态。再次请求前，请检查对话与已保存的回复',
   controlDeliveryUnknown: '未确认送达',
   controlRequest: '你的请求',
@@ -437,7 +439,7 @@ export const zh: Record<TimelineKey, string> = {
   controlAnswered: '已回复，状态未变',
   controlSuperseded: '已被新请求替代',
   controlUnavailable: '任务已不在计划中',
-  discussionHistory: '讨论记录',
+  discussionHistory: '本会话的全部讨论',
   taskHistory: '更改记录',
   emptyTaskHistory: '暂无更改记录',
   controlReplyRequest: '记录任务状态的变化，再使用回复引用通过 timeline_reply 说明结果或阻碍。',
@@ -577,7 +579,8 @@ export const ja: Record<TimelineKey, string> = {
   settingsUnavailable: '設定を利用できません。プラグインを有効にして再接続してください。',
   settingsReadOnly: 'このプロファイルの設定は読み取り専用です。',
   language: 'タスクとレポートの言語',
-  languageHint: '新しいタスクのテキストとレポートに適用します。アプリに従う場合は Harness の表示言語を使います。',
+  languageHint:
+    '新しいタスクのテキストとレポートに適用します。アプリに従う場合は Harness の表示言語を使います。会話に従う場合は、エージェントが会話に合わせて言語を選びます。',
   progressDecimalsHint: '進捗の表示に使う小数点以下の桁数を設定します。',
   segmentedProgressHint: '完了、進行中、未着手、ブロック中の作業を進捗バーの別々の区画で表示します。',
   replaceTodoHint: 'このプロファイルで Todo ツールの代わりにタイムラインのタスクツリーを使います。',
@@ -585,6 +588,7 @@ export const ja: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'ウィンドウの幅が 768 px を超える場合、セッションに最初のタスクツリーが表示されるとサイドバーが開きます。進捗バーから手動で開くこともできます。',
   followAppLanguage: 'アプリに従う',
+  followChatLanguage: '会話に従う',
   progressDecimals: '進捗の小数点以下桁数',
   minutes: '分',
   underSecond: '1秒未満',
@@ -643,12 +647,12 @@ export const ja: Record<TimelineKey, string> = {
   annotationRequest:
     '安全な区切りでユーザーのメッセージに対応してください。返信参照を使って timeline_reply で結果を保存し、作業を続けてください。',
   taskControls: '作業の操作',
-  taskControlsHint: '安全な区切りで計画の変更を依頼します。実行の停止には Harness の停止を使います。',
+  taskControlsHint: '現在のステップの後に反映されます。',
   pausePending: '一時停止の確認待ち',
   resumePending: '続行の確認待ち',
   retryPause: '一時停止を再依頼',
   retryResume: '続行を再依頼',
-  controlWaitingHint: '依頼を保存しました。計画の更新を待っています。',
+  controlWaitingHint: '計画の更新を待っています。',
   controlUnconfirmedHint: '状態は未確認です。再依頼する前に会話と保存済みの返信を確認してください。',
   controlDeliveryUnknown: '送信未確認',
   controlRequest: 'あなたの依頼',
@@ -657,7 +661,7 @@ export const ja: Record<TimelineKey, string> = {
   controlAnswered: '確認が必要',
   controlSuperseded: '新しい依頼に置換済み',
   controlUnavailable: '作業は利用不可',
-  discussionHistory: 'コメント履歴',
+  discussionHistory: 'このセッションのすべてのコメント',
   taskHistory: '変更履歴',
   emptyTaskHistory: '変更の記録はありません。',
   controlReplyRequest:
@@ -803,7 +807,8 @@ export const es: Record<TimelineKey, string> = {
   settingsUnavailable: 'Los ajustes no están disponibles. Activa el complemento y vuelve a conectar.',
   settingsReadOnly: 'La configuración de este perfil es de solo lectura.',
   language: 'Idioma de tareas e informes',
-  languageHint: 'Se aplica al texto nuevo de las tareas y a los informes. Seguir la app usa el idioma de Harness.',
+  languageHint:
+    'Se aplica al texto nuevo de las tareas y a los informes. Seguir la app usa el idioma de Harness. Seguir la conversación deja que el agente elija el idioma según la conversación.',
   progressDecimalsHint: 'Define el número de decimales que se muestran en el progreso.',
   segmentedProgressHint: 'Separa el trabajo completado, activo, pendiente y bloqueado en la barra de progreso.',
   replaceTodoHint: 'Usa los árboles de tareas de Timeline en lugar de las herramientas Todo en este perfil.',
@@ -811,6 +816,7 @@ export const es: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'Abre la barra lateral cuando aparece el primer árbol de tareas de la sesión y la ventana mide más de 768 px de ancho. También puedes abrirla desde la barra de progreso.',
   followAppLanguage: 'Seguir la app',
+  followChatLanguage: 'Seguir la conversación',
   progressDecimals: 'Decimales del progreso',
   minutes: 'min',
   underSecond: '<1 s',
@@ -870,13 +876,12 @@ export const es: Record<TimelineKey, string> = {
   annotationRequest:
     'En un punto seguro, atiende el mensaje del usuario. Guarda el resultado con timeline_reply y la referencia de respuesta. Después, continúa el trabajo.',
   taskControls: 'Controles de trabajo',
-  taskControlsHint:
-    'Solicita cambiar el plan en un punto seguro. Usa Detener en Harness para detener la sesión.',
+  taskControlsHint: 'Se aplica tras el paso actual.',
   pausePending: 'Pausa solicitada',
   resumePending: 'Continuación solicitada',
   retryPause: 'Solicitar pausa otra vez',
   retryResume: 'Solicitar continuar otra vez',
-  controlWaitingHint: 'Solicitud guardada. Esperando un cambio registrado en el plan.',
+  controlWaitingHint: 'Esperando actualización del plan.',
   controlUnconfirmedHint:
     'Estado sin confirmar. Revisa la conversación y la respuesta guardada antes de volver a solicitar.',
   controlDeliveryUnknown: 'Entrega sin confirmar',
@@ -886,7 +891,7 @@ export const es: Record<TimelineKey, string> = {
   controlAnswered: 'Requiere atención',
   controlSuperseded: 'Sustituida por otra solicitud',
   controlUnavailable: 'Trabajo no disponible',
-  discussionHistory: 'Historial de discusiones',
+  discussionHistory: 'Todas las discusiones de esta sesión',
   taskHistory: 'Historial de cambios',
   emptyTaskHistory: 'No hay cambios registrados.',
   controlReplyRequest:
@@ -1035,7 +1040,8 @@ export const fr: Record<TimelineKey, string> = {
   settingsUnavailable: 'Les paramètres sont indisponibles. Activez le module, puis reconnectez-vous.',
   settingsReadOnly: 'La configuration de ce profil est en lecture seule.',
   language: 'Langue des tâches et des rapports',
-  languageHint: 'S’applique aux nouveaux textes de tâches et rapports. Suivre l’app utilise la langue de Harness.',
+  languageHint:
+    'S’applique aux nouveaux textes de tâches et rapports. Suivre l’app utilise la langue de Harness. Suivre la conversation laisse l’agent choisir la langue selon la conversation.',
   progressDecimalsHint: 'Définit le nombre de décimales affichées pour la progression.',
   segmentedProgressHint: 'Sépare le travail terminé, en cours, en attente et bloqué dans la barre de progression.',
   replaceTodoHint: 'Utilise les arbres de tâches de Timeline à la place des outils Todo dans ce profil.',
@@ -1043,6 +1049,7 @@ export const fr: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'Ouvre le panneau latéral lorsque le premier arbre de tâches apparaît dans la session et que la fenêtre fait plus de 768 px de large. La barre de progression permet aussi de l’ouvrir.',
   followAppLanguage: 'Suivre l’app',
+  followChatLanguage: 'Suivre la conversation',
   progressDecimals: 'Décimales de progression',
   minutes: 'min',
   underSecond: '<1 s',
@@ -1102,13 +1109,12 @@ export const fr: Record<TimelineKey, string> = {
   annotationRequest:
     'À un point sûr, traitez le message de l’utilisateur. Enregistrez le résultat avec timeline_reply et la référence de réponse, puis poursuivez le travail.',
   taskControls: 'Commandes de travail',
-  taskControlsHint:
-    'Demande un changement du plan à un point sûr. Utilisez Arrêter dans Harness pour arrêter la session.',
+  taskControlsHint: 'Pris en compte après l’étape en cours.',
   pausePending: 'Pause demandée',
   resumePending: 'Reprise demandée',
   retryPause: 'Redemander une pause',
   retryResume: 'Redemander la reprise',
-  controlWaitingHint: 'Demande enregistrée. En attente de mise à jour du plan.',
+  controlWaitingHint: 'En attente de mise à jour du plan.',
   controlUnconfirmedHint:
     'État non confirmé. Vérifiez la conversation et la réponse enregistrée avant une nouvelle demande.',
   controlDeliveryUnknown: 'Envoi non confirmé',
@@ -1118,7 +1124,7 @@ export const fr: Record<TimelineKey, string> = {
   controlAnswered: 'À vérifier',
   controlSuperseded: 'Remplacée par une nouvelle demande',
   controlUnavailable: 'Travail indisponible',
-  discussionHistory: 'Historique des discussions',
+  discussionHistory: 'Toutes les discussions de cette session',
   taskHistory: 'Historique des modifications',
   emptyTaskHistory: 'Aucune modification enregistrée.',
   controlReplyRequest:
@@ -1266,7 +1272,8 @@ export const de: Record<TimelineKey, string> = {
     'Die Einstellungen sind nicht verfügbar. Aktivieren Sie das Plugin und verbinden Sie sich erneut.',
   settingsReadOnly: 'Die Konfiguration dieses Profils ist schreibgeschützt.',
   language: 'Sprache für Aufgaben und Berichte',
-  languageHint: 'Gilt für neue Aufgabentexte und Berichte. Wie App übernimmt die Anzeigesprache von Harness.',
+  languageHint:
+    'Gilt für neue Aufgabentexte und Berichte. Wie App übernimmt die Anzeigesprache von Harness. Wie Chat überlässt dem Agenten die Sprachwahl passend zum Chat.',
   progressDecimalsHint: 'Legt die Anzahl der Dezimalstellen für die Fortschrittsanzeige fest.',
   segmentedProgressHint: 'Zeigt abgeschlossene, laufende, ausstehende und blockierte Arbeit getrennt im Fortschrittsbalken.',
   replaceTodoHint: 'Verwendet die Aufgabenbäume der Zeitleiste anstelle der Todo-Werkzeuge in diesem Profil.',
@@ -1274,6 +1281,7 @@ export const de: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'Öffnet die Seitenleiste beim ersten Aufgabenbaum der Sitzung, wenn das Fenster breiter als 768 px ist. Sie lässt sich auch über den Fortschrittsbalken öffnen.',
   followAppLanguage: 'Wie App',
+  followChatLanguage: 'Wie Chat',
   progressDecimals: 'Nachkommastellen des Fortschritts',
   minutes: 'Min.',
   underSecond: '<1 Sek.',
@@ -1334,13 +1342,12 @@ export const de: Record<TimelineKey, string> = {
   annotationRequest:
     'Bearbeite die Nachricht des Benutzers an einem sicheren Punkt. Speichere das Ergebnis mit timeline_reply und der Antwortreferenz und setze dann die Arbeit fort.',
   taskControls: 'Arbeitssteuerung',
-  taskControlsHint:
-    'Fordert eine Planänderung an einem sicheren Punkt an. Mit Stopp in Harness beenden Sie die Sitzungsausführung.',
+  taskControlsHint: 'Wird nach dem aktuellen Schritt ausgeführt.',
   pausePending: 'Pause angefragt',
   resumePending: 'Fortsetzen angefragt',
   retryPause: 'Pause erneut anfragen',
   retryResume: 'Fortsetzen erneut anfragen',
-  controlWaitingHint: 'Anfrage gespeichert. Planänderung wird noch erwartet.',
+  controlWaitingHint: 'Warte auf Planaktualisierung.',
   controlUnconfirmedHint:
     'Status nicht bestätigt. Prüfen Sie vor einer neuen Anfrage das Gespräch und die gespeicherte Antwort.',
   controlDeliveryUnknown: 'Zustellung unbestätigt',
@@ -1350,7 +1357,7 @@ export const de: Record<TimelineKey, string> = {
   controlAnswered: 'Prüfung erforderlich',
   controlSuperseded: 'Durch neue Anfrage ersetzt',
   controlUnavailable: 'Arbeit nicht verfügbar',
-  discussionHistory: 'Diskussionsverlauf',
+  discussionHistory: 'Alle Diskussionen dieser Sitzung',
   taskHistory: 'Änderungsverlauf',
   emptyTaskHistory: 'Keine Änderungen aufgezeichnet.',
   controlReplyRequest:
@@ -1497,7 +1504,8 @@ export const ru: Record<TimelineKey, string> = {
   settingsUnavailable: 'Настройки недоступны. Включите плагин и подключитесь снова.',
   settingsReadOnly: 'Настройки этого профиля доступны только для чтения.',
   language: 'Язык задач и отчётов',
-  languageHint: 'Применяется к новому тексту задач и отчётам. При выборе языка приложения используется язык интерфейса Harness.',
+  languageHint:
+    'Применяется к новому тексту задач и отчётам. При выборе языка приложения используется язык интерфейса Harness. При выборе языка чата агент сам выбирает язык по содержанию чата.',
   progressDecimalsHint: 'Задаёт число знаков после запятой для отображения прогресса.',
   segmentedProgressHint: 'Разделяет завершённую, активную, ожидающую и заблокированную работу на шкале прогресса.',
   replaceTodoHint: 'Использует деревья задач Timeline вместо инструментов Todo в этом профиле.',
@@ -1505,6 +1513,7 @@ export const ru: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'Открывает боковую панель при появлении первого дерева задач в сеансе, если ширина окна больше 768 пикселей. Панель также можно открыть с индикатора прогресса.',
   followAppLanguage: 'Как в приложении',
+  followChatLanguage: 'Как в чате',
   progressDecimals: 'Знаков после запятой',
   minutes: 'мин',
   underSecond: '<1 с',
@@ -1563,13 +1572,12 @@ export const ru: Record<TimelineKey, string> = {
   annotationRequest:
     'В безопасной точке обработайте сообщение пользователя. Сохраните результат через timeline_reply с указанным идентификатором, затем продолжите работу.',
   taskControls: 'Управление работой',
-  taskControlsHint:
-    'Запрашивает изменение плана в безопасной точке. Для остановки сеанса используйте кнопку остановки Harness.',
+  taskControlsHint: 'Выполняется после текущего шага.',
   pausePending: 'Ожидание паузы',
   resumePending: 'Ожидание продолжения',
   retryPause: 'Повторить запрос паузы',
   retryResume: 'Повторить запрос продолжения',
-  controlWaitingHint: 'Запрос сохранён. Ожидается обновление плана.',
+  controlWaitingHint: 'Ожидается обновление плана.',
   controlUnconfirmedHint: 'Состояние не подтверждено. Перед повтором проверьте беседу и сохранённый ответ.',
   controlDeliveryUnknown: 'Доставка не подтверждена',
   controlRequest: 'Ваш запрос',
@@ -1578,7 +1586,7 @@ export const ru: Record<TimelineKey, string> = {
   controlAnswered: 'Требует внимания',
   controlSuperseded: 'Заменён новым запросом',
   controlUnavailable: 'Работа недоступна',
-  discussionHistory: 'История обсуждений',
+  discussionHistory: 'Все обсуждения этого сеанса',
   taskHistory: 'История изменений',
   emptyTaskHistory: 'Изменения не записаны.',
   controlReplyRequest:
@@ -1722,7 +1730,8 @@ export const pt: Record<TimelineKey, string> = {
   settingsUnavailable: 'As configurações estão indisponíveis. Ative o plugin e reconecte.',
   settingsReadOnly: 'A configuração deste perfil é somente leitura.',
   language: 'Idioma das tarefas e dos relatórios',
-  languageHint: 'Vale para novos textos de tarefas e relatórios. Seguir o app usa o idioma de exibição do Harness.',
+  languageHint:
+    'Vale para novos textos de tarefas e relatórios. Seguir o app usa o idioma de exibição do Harness. Seguir a conversa deixa o agente escolher o idioma de acordo com a conversa.',
   progressDecimalsHint: 'Define o número de casas decimais exibidas no progresso.',
   segmentedProgressHint: 'Mostra separadamente o trabalho concluído, ativo, pendente e bloqueado na barra de progresso.',
   replaceTodoHint: 'Usa as árvores de tarefas da linha do tempo no lugar das ferramentas Todo neste perfil.',
@@ -1730,6 +1739,7 @@ export const pt: Record<TimelineKey, string> = {
   autoOpenSidebarHint:
     'Abre a barra lateral quando a primeira árvore de tarefas aparece na sessão e a janela tem mais de 768 px de largura. Você também pode abri-la pela barra de progresso.',
   followAppLanguage: 'Seguir o app',
+  followChatLanguage: 'Seguir a conversa',
   progressDecimals: 'Casas decimais do progresso',
   minutes: 'min',
   underSecond: '<1 s',
@@ -1789,13 +1799,12 @@ export const pt: Record<TimelineKey, string> = {
   annotationRequest:
     'Em um ponto seguro, trate a mensagem do usuário. Salve o resultado com timeline_reply e a referência da resposta. Depois, continue o trabalho.',
   taskControls: 'Controles de trabalho',
-  taskControlsHint:
-    'Solicita uma mudança de plano num ponto seguro. Use Parar no Harness para parar a execução da sessão.',
+  taskControlsHint: 'Aplicado após a etapa atual.',
   pausePending: 'Pausa solicitada',
   resumePending: 'Continuação solicitada',
   retryPause: 'Solicitar pausa novamente',
   retryResume: 'Solicitar continuação novamente',
-  controlWaitingHint: 'Pedido guardado. A aguardar uma atualização do plano.',
+  controlWaitingHint: 'Aguardando atualização do plano.',
   controlUnconfirmedHint:
     'Estado não confirmado. Verifique a conversa e a resposta guardada antes de repetir o pedido.',
   controlDeliveryUnknown: 'Entrega não confirmada',
@@ -1805,7 +1814,7 @@ export const pt: Record<TimelineKey, string> = {
   controlAnswered: 'Requer atenção',
   controlSuperseded: 'Substituído por novo pedido',
   controlUnavailable: 'Trabalho indisponível',
-  discussionHistory: 'Histórico de discussões',
+  discussionHistory: 'Todas as discussões desta sessão',
   taskHistory: 'Histórico de alterações',
   emptyTaskHistory: 'Nenhuma alteração registrada.',
   controlReplyRequest:

@@ -3,7 +3,7 @@
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
-import { Menu } from '../src/Menu.tsx'
+import { Menu } from '../src/client/Menu.tsx'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -47,4 +47,15 @@ describe('Menu anchor minimum width', () => {
     expect(menu.style.left).toBe('')
     expect(readRect).not.toHaveBeenCalled()
   })
+})
+
+it('passes the visible-row limit to CSS and clears it when the option is removed', () => {
+  const props = { open: true, anchor: null, items: [{ id: 'one', label: 'One' }], onClose: vi.fn() }
+  const view = render(<Menu {...props} maxVisibleRows={6} />)
+  const menu = view.getByRole('menu')
+  expect(menu.style.getPropertyValue('--dsh-menu-visible-rows')).toBe('6')
+  view.rerender(<Menu {...props} maxVisibleRows={3} />)
+  expect(menu.style.getPropertyValue('--dsh-menu-visible-rows')).toBe('3')
+  view.rerender(<Menu {...props} />)
+  expect(menu.style.getPropertyValue('--dsh-menu-visible-rows')).toBe('')
 })

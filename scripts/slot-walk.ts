@@ -1,21 +1,22 @@
 /**
  * AST helpers for the client slot surface: the `SlotMap` declaration merges
  * that type every slot, and the `slots.register` / `slots.registerFactory`
- * call sites that say who occupies or declares one. Both readings are lexical:
- * the client catalog generator consumes them, and the same scan doubles as its
- * own exhaustiveness backstop because it reads every source file rather than a
- * reachable-export closure.
+ * call sites that say who occupies or declares one. The scanner resolves named
+ * child tables through local bindings and relative imports.
  */
 
 import { globSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
-/** The module whose `SlotMap` / standard-kit interfaces every slot owner merges into. */
-const SLOTS_MODULE = '@deepseek-ai/dsh-client-ui-slots'
+/**
+ * The module names under which slot owners merge into the `SlotMap` / standard-kit interfaces: the package root and
+ * its `/client` subpath, which publish one declaration file.
+ */
+const SLOTS_MODULES: ReadonlySet<string> = new Set(['@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-slots/client'])
 
 /** Cheap textual prefilter for a slot-contract merge, quote-style agnostic. */
-const MERGE_HEAD = /declare module ['"]@deepseek-ai\/dsh-client-ui-slots['"]/
+const MERGE_HEAD = /declare module ['"]@deepseek-ai\/dsh-client-ui-slots(?:\/client)?['"]/
 
 /** Cheap textual prefilter for a Slot or Factory registration call site. */
 const REGISTER_HEAD = /\.(?:register|registerFactory)\(/
@@ -195,6 +196,8 @@ export function slotDeclarations(file: ScannedFile): SlotDeclaration[] {
  */
 export function slotRegistrations(file: ScannedFile): SlotRegistration[] {
   const out: SlotRegistration[] = []
+  let checker: ts.TypeChecker | undefined
+  const bindings = () => checker ??= localBindings(file.sf)
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)
       && ts.isPropertyAccessExpression(node.expression)
@@ -214,7 +217,7 @@ export function slotRegistrations(file: ScannedFile): SlotRegistration[] {
             ...node.expression.name.text === 'registerFactory' ? { factory: true } : {},
             ...id === undefined ? {} : { id },
             ...entryKey === undefined ? {} : { entryKey },
-            children: childKeys(options),
+            children: childKeys(options, bindings),
             source: `${file.rel}:${String(lineOf(file.sf, node))}`,
           })
         }
@@ -293,7 +296,7 @@ function slotModuleBodies(sf: ts.SourceFile): ts.ModuleBlock[] {
   const bodies: ts.ModuleBlock[] = []
   for (const statement of sf.statements) {
     if (!ts.isModuleDeclaration(statement) || !ts.isStringLiteral(statement.name)) continue
-    if (statement.name.text !== SLOTS_MODULE) continue
+    if (!SLOTS_MODULES.has(statement.name.text)) continue
     if (statement.body !== undefined && ts.isModuleBlock(statement.body)) bodies.push(statement.body)
   }
   return bodies
@@ -413,16 +416,50 @@ function stringProperty(options: ts.ObjectLiteralExpression, name: string): stri
   return undefined
 }
 
+/** Bind the scanned AST and its relative imports without loading installed packages or build outputs. */
+function localBindings(source: ts.SourceFile): ts.TypeChecker {
+  const options: ts.CompilerOptions = { noLib: true, types: [], module: ts.ModuleKind.Preserve }
+  const host = ts.createCompilerHost(options, true)
+  const read = host.getSourceFile.bind(host)
+  host.getSourceFile = (name, ...args) => name === source.fileName ? source : read(name, ...args)
+  host.resolveModuleNameLiterals = (imports, from) => imports.map(({ text }) => text.startsWith('.')
+    ? ts.resolveModuleName(text, from, options, host)
+    : { resolvedModule: undefined })
+  return ts.createProgram([source.fileName], options, host).getTypeChecker()
+}
+
 /** The SlotMap keys a registration's `children` table declares. */
-function childKeys(options: ts.ObjectLiteralExpression): string[] {
+function childKeys(options: ts.ObjectLiteralExpression, bindings: () => ts.TypeChecker): string[] {
   for (const property of options.properties) {
-    if (!ts.isPropertyAssignment(property)) continue
+    if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) continue
     if (memberName(property.name) !== 'children') continue
-    if (!ts.isObjectLiteralExpression(property.initializer)) return []
-    return property.initializer.properties
-      .flatMap(child => (child.name === undefined ? [] : [memberName(child.name)]))
+    const table = ts.isPropertyAssignment(property) ? property.initializer : property.name
+    return [...new Set(tableKeys(table, bindings, new Set()))]
   }
   return []
+}
+
+/** Read literal keys, including those contributed by const tables and their spreads. */
+function tableKeys(expr: ts.Expression, bindings: () => ts.TypeChecker, seen: Set<ts.Declaration>): string[] {
+  if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr)) {
+    return tableKeys(expr.expression, bindings, seen)
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    return expr.properties.flatMap(child => ts.isSpreadAssignment(child)
+      ? tableKeys(child.expression, bindings, seen)
+      : [memberName(child.name)])
+  }
+  if (!ts.isIdentifier(expr)) return []
+  const checker = bindings()
+  const symbol = ts.isShorthandPropertyAssignment(expr.parent)
+    ? checker.getShorthandAssignmentValueSymbol(expr.parent)
+    : checker.getSymbolAtLocation(expr)
+  if (symbol === undefined) return []
+  const variable = (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol).valueDeclaration
+  if (variable === undefined || !ts.isVariableDeclaration(variable) || variable.initializer === undefined
+    || !(variable.parent.flags & ts.NodeFlags.Const) || seen.has(variable)) return []
+  seen.add(variable)
+  return tableKeys(variable.initializer, bindings, seen)
 }
 
 /** The component argument as written; a non-identifier expression is collapsed. */

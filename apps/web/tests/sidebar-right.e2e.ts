@@ -164,6 +164,7 @@ async function hitsItself(locator: Locator): Promise<boolean> {
  * surface and release over the conversation.
  */
 async function floatByDrag(page: Page, tab: Locator): Promise<void> {
+  await tab.hover({ trial: true })
   const surface = page.locator('[data-dockkit-surface]').first()
   const box = await surface.boundingBox()
   if (box === null) throw new Error('surface is not rendered')
@@ -252,6 +253,20 @@ async function width(locator: Locator): Promise<number> {
     await locator.page().waitForTimeout(50)
   }
   throw new Error(`width never settled (last ${last}px)`)
+}
+
+/**
+ * Wait until no docked host in the column is sliding.
+ *
+ * A host shown while the panel marks its opening starts past the right edge and
+ * slides in. An opening slide cut short leaves that mark in place, so a tab
+ * opened later can still slide in (#9244); chip coordinates are only valid once
+ * no host's transform transition is running.
+ */
+async function dockAtRest(column: Locator): Promise<void> {
+  await expect.poll(() => column.evaluate(node => node.getAnimations({ subtree: true }).filter(animation =>
+    'transitionProperty' in animation && animation.transitionProperty === 'transform'
+    && animation.playState === 'running').length)).toBe(0)
 }
 
 describe('web e2e: shipped right Sidebar', () => {
@@ -474,7 +489,10 @@ describe('web e2e: shipped right Sidebar', () => {
       }
 
       await expect.poll(async () => await tabTitles(column)).toEqual(['Start'])
-      await expectTitleAlignment(column.locator('[data-dockkit-tab-title]'))
+      const guideTitle = column.locator('[data-dockkit-tab-title]')
+      await expectTitleAlignment(guideTitle)
+      // Even this short, unclosable title has the ordinary edge mask, not the close-button mask.
+      expect(await guideTitle.evaluate(el => getComputedStyle(el).maskImage)).toContain('16px')
       await expect.poll(async () => await column.locator('[data-sidebar-right-guide-entry]').count()).toBe(2)
       expect(await column.locator('[data-sidebar-right-guide-entry="browser"]').count()).toBe(0)
       await column.locator('[data-sidebar-right-guide-entry="files"]').click()
@@ -484,7 +502,9 @@ describe('web e2e: shipped right Sidebar', () => {
       const addTab = column.locator('[data-dockkit-add-tab]')
       const filesTab = column.locator('[data-dockkit-tab]').filter({ hasText: 'Files' })
       await expect.poll(async () => await tabTitles(column)).toEqual(['Files'])
-      await expectTitleAlignment(filesTab.locator('[data-dockkit-tab-title]'))
+      const filesTitle = filesTab.locator('[data-dockkit-tab-title]')
+      await expectTitleAlignment(filesTitle)
+      expect(await filesTitle.evaluate(el => getComputedStyle(el).maskImage)).toContain('14px')
       await column.locator('[data-files-state="tree"]').waitFor({ state: 'visible' })
       expect(await filesTab.locator('[data-dockkit-tab-close]').count()).toBe(1)
       await expect.poll(async () => await addTab.count()).toBe(1)
@@ -1304,6 +1324,7 @@ describe('web e2e: shipped right Sidebar', () => {
       const column = await resetSidebar(page)
       await proseChip(page).click()
       await expect.poll(() => tabTitles(column)).toEqual(['Files', SAMPLE_NAME])
+      await dockAtRest(column)
       const sample = column.getByRole('tab').filter({ hasText: SAMPLE_NAME })
       const from = await pointIn(sample, 0.25, 0.5)
       const to = await pointIn(column.getByRole('tab').filter({ hasText: 'Files' }), 0.25, 0.5)

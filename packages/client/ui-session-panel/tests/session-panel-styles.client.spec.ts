@@ -12,16 +12,39 @@ import { describe, expect, it } from 'vitest'
 const css = readFileSync(fileURLToPath(new URL('../src/client/SessionPanel.module.css', import.meta.url)), 'utf8')
   .replace(/\/\*[\s\S]*?\*\//g, ' ')
 
-/** Declarations of the rule with exactly this selector list, with whitespace collapsed. */
-function declarationsOf(selector: string): Record<string, string> {
-  const pattern = selector.split(',').map(part => part.trim().replace(/[.[\]():*+^$\\'=]/g, '\\$&')).join('\\s*,\\s*')
-  const rule = new RegExp(`(?:^|[{}])\\s*${pattern}\\s*\\{([^{}]*)\\}`).exec(css)
-  if (rule === null) throw new Error(`SessionPanel.module.css has no \`${selector}\` rule`)
-  const entries = (rule[1] ?? '').split(';').map(part => part.trim()).filter(Boolean).map((part): [string, string] => {
+/** The selector as a pattern that accepts any whitespace around its commas. */
+const selectorPattern = (selector: string): string =>
+  selector.split(',').map(part => part.trim().replace(/[.[\]():*+^$\\'=]/g, '\\$&')).join('\\s*,\\s*')
+
+/** Parse one declaration block, with whitespace collapsed. */
+function parseBlock(block: string): Record<string, string> {
+  const entries = block.split(';').map(part => part.trim()).filter(Boolean).map((part): [string, string] => {
     const colon = part.indexOf(':')
     return [part.slice(0, colon).trim(), part.slice(colon + 1).replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')').trim()]
   })
   return Object.fromEntries(entries)
+}
+
+/** Declarations of the rule with exactly this selector list, with whitespace collapsed. */
+function declarationsOf(selector: string): Record<string, string> {
+  const rule = new RegExp(`(?:^|[{}])\\s*${selectorPattern(selector)}\\s*\\{([^{}]*)\\}`).exec(css)
+  if (rule === null) throw new Error(`SessionPanel.module.css has no \`${selector}\` rule`)
+  return parseBlock(rule[1] ?? '')
+}
+
+/**
+ * The rules whose selector list has this selector as one of its members, in source order.
+ * @param selector - one complex selector.
+ * @returns each rule's source offset and declarations.
+ */
+function rulesWith(selector: string): { at: number; declarations: Record<string, string> }[] {
+  const pattern = new RegExp(`(?:^|[{},])\\s*${selectorPattern(selector)}\\s*(?:,[^{}]*)?\\{([^{}]*)\\}`, 'g')
+  const rules = [...css.matchAll(pattern)].map((rule) => {
+    const start = css.lastIndexOf('}', rule.index) + 1
+    return { at: start, declarations: parseBlock(rule[1] ?? '') }
+  })
+  if (rules.length === 0) throw new Error(`SessionPanel.module.css has no rule listing \`${selector}\``)
+  return rules
 }
 
 const px = (value: string | undefined): number => {
@@ -31,10 +54,12 @@ const px = (value: string | undefined): number => {
 }
 
 describe('SessionPanel.module.css docking geometry', () => {
-  const metrics = declarationsOf('.panel, .dockProbe')
+  const metrics = declarationsOf(':global([data-conversation-content]), .panel, .dockProbe')
   const clear = px(metrics['--panel-clear'])
   const edge = px(metrics['--panel-edge'])
   const minWidth = px(metrics['--panel-min-width'])
+  /** The body's reserve step, evaluated: clamped to 0..1px. */
+  const reserveRoom = (reserveMax: number): number => Math.min(1, Math.max(0, (reserveMax - clear - edge - minWidth) * 10000000 + 1))
 
   it('derives the docked width and the dock probe from one set of metrics', () => {
     expect([clear, edge, minWidth]).toEqual([40, 8, 300])
@@ -45,20 +70,52 @@ describe('SessionPanel.module.css docking geometry', () => {
     )
     const probe = declarationsOf('.dockProbe')
     expect(probe['width']).toBe(
-      'calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px)',
+      'max(calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px),'
+      + ' var(--dsh-session-panel-reserve-room))',
     )
     expect(probe['max-width']).toBe('1px')
   })
 
+  it('derives the reserve step on the Conversation body, where the non-inherited maximum is readable', () => {
+    expect(declarationsOf(':global([data-conversation-content])')).toEqual({
+      '--dsh-session-panel-reserve-room': 'clamp(0px,'
+        + ' calc((var(--dsh-chat-end-reserve-max, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width)) * 10000000 + 1px),'
+        + ' 1px)',
+    })
+    expect(declarationsOf(":global([data-slot='conversation.chat.flow'])")['--dsh-session-panel-reserve-room']).toBe('initial')
+    // The aside inherits the computed step when it flips; the message rows keep the initial value.
+    expect(css.replace(/\s+/g, ' ')).toContain(
+      "@property --dsh-session-panel-reserve-room { syntax: '<length>'; inherits: true; initial-value: 0px; }",
+    )
+  })
+
   it('makes the probe 1px wide exactly from the gutter that holds the panel at its minimum width', () => {
     // The declarations above, evaluated: a width below 0 is used as 0, and max-width caps the probe at 1px.
-    const probeWidth = (gutter: number): number => Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1))
+    const probeWidth = (gutter: number, reserveMax = 0): number =>
+      Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1, reserveRoom(reserveMax)))
     const dockedWidth = (gutter: number): number => Math.min(360, Math.max(minWidth, gutter - clear - edge))
     expect([probeWidth(0), probeWidth(347), probeWidth(347.5), probeWidth(348), probeWidth(900)]).toEqual([0, 0, 0.5, 1, 1])
     // At the first gutter that docks, the panel is at its minimum width and keeps both clearances.
     expect(dockedWidth(348)).toBe(minWidth)
     expect(348 - dockedWidth(348) - edge).toBe(clear)
     expect([dockedWidth(377), dockedWidth(500)]).toEqual([329, 360])
+  })
+
+  it('gives the probe room as well from the largest end reserve that covers the gutter, whatever the gutter is', () => {
+    const probeWidth = (gutter: number, reserveMax: number): number =>
+      Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1, reserveRoom(reserveMax)))
+    // A 260px gutter holds no panel, and the transcript can leave 348px: room. This term is a step at 348px, as the
+    // body's end inset is, so the probe has room exactly where the body makes it.
+    expect([probeWidth(260, 347), probeWidth(260, 347.96), probeWidth(260, 348), probeWidth(260, 900)]).toEqual([0, 0, 1, 1])
+    // The same answer once the transcript has made the 348px gutter, so making room does not change the decision.
+    expect(probeWidth(348, 348)).toBe(1)
+    // An embedded Chat View's body gives no reserve: only its gutter counts.
+    expect([probeWidth(347, 0), probeWidth(348, 0)]).toEqual([0, 1])
+  })
+
+  it('asks the Conversation body for exactly the gutter that docks the panel while the probe carries the mark', () => {
+    const request = declarationsOf(':global([data-conversation-content]):has(.dockProbe[data-session-panel-reserve])')
+    expect(request).toEqual({ '--dsh-chat-end-reserve': 'calc(var(--panel-clear) + var(--panel-edge) + var(--panel-min-width))' })
   })
 
   it('keeps the probe out of sight, out of the layout flow, and away from the pointer', () => {
@@ -72,9 +129,64 @@ describe('SessionPanel.module.css docking geometry', () => {
   })
 })
 
+describe('SessionPanel.module.css section reordering', () => {
+  it('gives a draggable title row the grab cursor and lays the handle over its end, on the More column, without taking room', () => {
+    expect(declarationsOf('.head')).toMatchObject({ position: 'relative', cursor: 'var(--section-head-cursor)' })
+    // Out of the row's flow: 2px in and 24px wide puts its center 14px from the row's end, the rows' More column.
+    expect(declarationsOf('.grip')).toMatchObject({
+      'position': 'absolute', 'top': '0', 'right': '2px', 'width': '24px', 'height': '24px',
+      'color': 'var(--dsw-alias-label-tertiary)', 'opacity': '0',
+    })
+    // A mark over the row's end: presses reach the title row, and at rest the trailing content, through it.
+    expect(declarationsOf('.grip')['pointer-events']).toBe('none')
+  })
+
+  it('shows the handle in place of the trailing content on title-row hover and during a drag', () => {
+    expect(declarationsOf('.section[data-dragging] .grip')).toEqual({ opacity: '1' })
+    // Hidden, not removed: the trailing content keeps its box, so the title beside it does not move.
+    expect(declarationsOf('.section[data-dragging] > .head > .actions')).toEqual({ visibility: 'hidden' })
+    // The pointer rules stay inside the hover media query, so a touch that latches hover shows no handle.
+    // A title row without a handle, Environment's, keeps its trailing content on hover.
+    const hover = [...css.matchAll(/@media \(hover: hover\) \{([\s\S]*?)\n\}/g)].map(block => block[1]).join('\n')
+    expect(hover).toMatch(/\.head:hover > \.grip \{\s*opacity: var\(--section-grip-opacity\);/)
+    expect(hover).toMatch(/\.head:hover:has\(> \.grip\) > \.actions \{\s*visibility: var\(--section-trailing-visibility\);/)
+  })
+
+  it('plays the entrance and the exit only on a panel that carries the mark, and moves the transcript over the same time and curve', () => {
+    const motion = '160ms cubic-bezier(0.4, 0, 0.2, 1)'
+    expect(declarationsOf('.panel')['animation']).toBeUndefined()
+    expect(declarationsOf(".panel[data-session-panel-motion='enter']")).toEqual({ animation: `dsh-session-panel-enter ${motion}` })
+    // The exit holds its last frame until the panel is removed, and a leaving panel takes no presses.
+    expect(declarationsOf(".panel[data-session-panel-motion='exit']")).toEqual({
+      'animation': `dsh-session-panel-exit ${motion} forwards`, 'pointer-events': 'none',
+    })
+    expect(declarationsOf(':global([data-conversation-content]):has(.dockProbe[data-session-panel-moving])'))
+      .toEqual({ '--dsh-chat-end-reserve-transition': motion })
+    // The two keyframes mirror each other: transparent at the scrollport's end edge, the panel's own edge inset away,
+    // so the slide never puts the panel past that edge.
+    const frames = (name: string): string => (new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(css)?.[1] ?? '').replace(/\s+/g, ' ').trim()
+    expect(frames('dsh-session-panel-enter'))
+      .toBe('from { opacity: 0; transform: translateX(var(--panel-edge)); } to { opacity: 1; transform: translateX(0); }')
+    expect(frames('dsh-session-panel-exit'))
+      .toBe('from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(var(--panel-edge)); }')
+  })
+
+  it('dims the dragged section and draws the landing line on the edge of the section under the pointer', () => {
+    expect(declarationsOf('.section')['position']).toBe('relative')
+    expect(declarationsOf('.section[data-dragging]')).toEqual({ opacity: '0.5' })
+    expect(declarationsOf('.section[data-drop-target]::after')).toMatchObject({
+      'position': 'absolute', 'height': '2px', 'background': 'var(--dsw-alias-state-business-primary)', 'pointer-events': 'none',
+    })
+    expect(declarationsOf(".section[data-drop-target='before']::after")).toEqual({ top: '-1px' })
+    expect(declarationsOf(".section[data-drop-target='after']::after")).toEqual({ bottom: '-2px' })
+  })
+})
+
 describe('SessionPanel.module.css row rules', () => {
   /** A rule for marked row markup: `.panel :where(<row selector>)<tail>`. */
-  const row = (inner: string, tail = ''): Record<string, string> => declarationsOf(`.panel :where(${inner})${tail}`)
+  const row = (inner: string, tail = ''): Record<string, string> => rulesWith(`.panel :where(${inner})${tail}`)[0]!.declarations
+  /** Source offset of the first rule listing `.panel :where(<row selector>)<tail>`. */
+  const rowAt = (inner: string, tail = ''): number => rulesWith(`.panel :where(${inner})${tail}`)[0]!.at
 
   it('lays a marked row out as one 28px line with the icon and the menu on fixed columns', () => {
     expect(row('[data-session-panel-row]')).toMatchObject({
@@ -98,13 +210,8 @@ describe('SessionPanel.module.css row rules', () => {
       'color': 'var(--dsw-alias-label-tertiary)', 'font-size': '12px', 'line-height': '17px', 'text-overflow': 'ellipsis', 'white-space': 'nowrap',
     })
     // The two-line rules follow the one-line ones they adjust, since every rule for a part has the same specificity.
-    const order = (selector: string): number => {
-      const at = css.indexOf(`.panel :where(${selector}) {`)
-      expect(at).toBeGreaterThan(-1)
-      return at
-    }
-    expect(order(tall)).toBeGreaterThan(order("[data-session-panel-row] > button[data-row-part='body']"))
-    expect(order(`${tall} > [data-row-part='icon']`)).toBeGreaterThan(order("[data-session-panel-row] [data-row-part='icon']"))
+    expect(rowAt(tall)).toBeGreaterThan(rowAt("[data-session-panel-row] > button[data-row-part='body']"))
+    expect(rowAt(`${tall} > [data-row-part='icon']`)).toBeGreaterThan(rowAt("[data-session-panel-row] [data-row-part='icon']"))
   })
 
   it('makes a button body the action of the whole row and rings the row when it has keyboard focus', () => {
@@ -121,35 +228,52 @@ describe('SessionPanel.module.css row rules', () => {
   })
 
   it('highlights only a row with an action or a menu that renders something, and keeps an open menu and its row shown', () => {
-    const interactive = "[data-session-panel-row]:has(> button[data-row-part='body'], > [data-row-part='menu']:not(:empty))"
-    expect(row("[data-session-panel-row] > [data-row-part='menu']:empty")).toEqual({ display: 'none' })
+    const menu = "> [data-row-part='menu']"
+    const emptyFactory = '> [data-slot-factory]:only-child:empty'
+    const interactive = "[data-session-panel-row]:hover:is(:has(> button[data-row-part='body']), "
+      + `:has(${menu}:not(:empty)):not(:has(${menu} ${emptyFactory})))`
+    expect(row(`[data-session-panel-row] ${menu}:is(:empty, :has(${emptyFactory}))`)).toEqual({ display: 'none' })
     // Only an open control in the menu part keeps the row highlighted; an expanded body button does not.
     expect(row("[data-session-panel-row]:has(> [data-row-part='menu'] [aria-expanded='true'])"))
       .toEqual({ background: 'var(--dsw-alias-interactive-bg-hover)' })
     expect(css).not.toMatch(/:has\(\[aria-expanded='true'\]\)\)\s*\{\s*background/)
     expect(row("[data-session-panel-row] > [data-row-part='menu']:has([aria-expanded='true'])")['opacity']).toBe('1')
     // Hover rules stay inside the hover media query, where the menu hides until the row is hovered or focused.
-    const hover = /@media \(hover: hover\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
-    expect(hover).toContain(`.panel :where(${interactive}:hover)`)
+    const hover = [...css.matchAll(/@media \(hover: hover\) \{([\s\S]*?)\n\}/g)].map(block => block[1]).join('\n')
+    const flatHover = hover.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')')
+    expect(flatHover).toContain(`.panel :where(${interactive}), .fold:where(:hover) { background: var(--dsw-alias-interactive-bg-hover); }`)
     expect(hover).toMatch(/\[data-row-part='menu'\]\) \{\s*opacity: 0;/)
     expect(css.replace(/@media \(hover: hover\) \{[\s\S]*?\n\}/g, '')).not.toContain(':hover')
   })
 
   it('sets a fold control in the quiet type of the section counts with a 14px chevron, darker on hover and keyboard focus', () => {
-    const fold = "[data-session-panel-row='fold']"
-    expect(row(fold)).toEqual({
+    const fold = rulesWith('.fold').at(-1)!
+    expect(fold.declarations).toEqual({
       'color': 'var(--dsw-alias-label-tertiary)', 'font': 'var(--dsw-font-xxs-12)', 'font-variant-numeric': 'tabular-nums',
     })
-    expect(row(`${fold} [data-row-part='icon']`, ' svg')).toEqual({ width: '14px', height: '14px' })
-    expect(row(`${fold}:has(> button:focus-visible)`)).toEqual({ color: 'var(--dsw-alias-label-secondary)' })
-    expect(row(`${fold}:hover`)).toEqual({ color: 'var(--dsw-alias-label-secondary)' })
+    const chevron = rulesWith(".fold :where([data-row-part='icon']) svg")[0]!
+    expect(chevron.declarations).toEqual({ width: '14px', height: '14px' })
+    expect(rulesWith('.fold:where(:has(> button:focus-visible))')[0]!.declarations).toEqual({ color: 'var(--dsw-alias-label-secondary)' })
+    expect(rulesWith('.fold:where(:hover)').at(-1)!.declarations).toEqual({ color: 'var(--dsw-alias-label-secondary)' })
     // The fold rules follow the row rules they adjust, since every rule for a part has the same specificity.
-    const at = (selector: string, tail = ''): number => {
-      const index = css.indexOf(`.panel :where(${selector})${tail} {`)
-      expect(index).toBeGreaterThan(-1)
-      return index
-    }
-    expect(at(fold)).toBeGreaterThan(at('[data-session-panel-row]'))
-    expect(at(`${fold} [data-row-part='icon']`, ' svg')).toBeGreaterThan(at("[data-session-panel-row] [data-row-part='icon']", ' svg'))
+    expect(fold.at).toBeGreaterThan(rowAt('[data-session-panel-row]'))
+    expect(chevron.at).toBeGreaterThan(rowAt("[data-session-panel-row] [data-row-part='icon']", ' svg'))
+  })
+
+  it('lists the fold control by its own class in each row rule it needs, since a section of another package renders it', () => {
+    // One rule per pair: the control gets the same declarations at the same specificity and order as a marked row,
+    // without depending on the `.panel` ancestor.
+    const pairs: [inner: string, tail: string, own: string][] = [
+      ['[data-session-panel-row]', '', '.fold'],
+      ["[data-session-panel-row] > [data-row-part='body']", '', ".fold > :where([data-row-part='body'])"],
+      ["[data-session-panel-row] > button[data-row-part='body']", '', ".fold > :where(button[data-row-part='body'])"],
+      ["[data-session-panel-row] > button[data-row-part='body']", '::after', ".fold > :where(button[data-row-part='body'])::after"],
+      ["[data-session-panel-row] > button[data-row-part='body']:focus-visible", '', ".fold > :where(button[data-row-part='body']:focus-visible)"],
+      ["[data-session-panel-row]:has(> button[data-row-part='body']:focus-visible)", '', ".fold:where(:has(> button[data-row-part='body']:focus-visible))"],
+      ["[data-session-panel-row] [data-row-part='icon']", '', ".fold :where([data-row-part='icon'])"],
+      ["[data-session-panel-row] [data-row-part='content']", '', ".fold :where([data-row-part='content'])"],
+      ["[data-session-panel-row]:has(> button[data-row-part='body']:active)", '', ".fold:where(:has(> button[data-row-part='body']:active))"],
+    ]
+    for (const [inner, tail, own] of pairs) expect(rulesWith(own)[0]!.at).toBe(rowAt(inner, tail))
   })
 })

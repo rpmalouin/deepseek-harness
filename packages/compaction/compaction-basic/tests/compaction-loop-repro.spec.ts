@@ -181,11 +181,16 @@ function overflowHistorySeed(): readonly SessionEvent[] {
     session.append('turn/start', {
       turn,
     })
+    session.append('step/start', { turn, step: 1 })
+    if (turn === 1) {
+      session.append('system/message', {
+        turn, step: 1, message: createMessage({ role: 'system', content: [], source: { kind: 'system-prompt', sections: [] } }),
+      }, { surfaceOp: 'append' })
+    }
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: `${sentinel} ${'old context '.repeat(200)}` }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    session.append('step/start', { turn, step: 1 })
     session.append('assistant/message', {
       stream: [],
       turn,
@@ -294,7 +299,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
 })
 
 describe('token pressure after loop-admitted system prompts', () => {
-  it.each([false, true])('counts initial and replaced prompts once with retry=%s', async (retry) => {
+  it.each([false, true])('counts accumulated prompt updates once with retry=%s', async (retry) => {
     const ctx = new Context()
     const requests: GenerateOptions[] = []
     const usage = { inputTokens: 1000, cacheReadTokens: 100, outputTokens: 10 }
@@ -324,7 +329,8 @@ describe('token pressure after loop-admitted system prompts', () => {
         agent.session.append('system/message', {
           turn,
           step,
-          message: createSystemMessage('retry guidance'),
+          // Attributed without sections: a message without `source.sections` would request a rebuild.
+          message: { ...createSystemMessage('retry guidance'), source: { kind: 'system-prompt', sections: [] } },
         }, { surfaceOp: { op: 'replace', startSeq: node, endSeq: node }, sourceEventSeqs: [node] })
         return { kind: 'retry' }
       })
@@ -350,7 +356,8 @@ describe('token pressure after loop-admitted system prompts', () => {
       const events = agent.session.snapshotEvents()
       const prompts = events.filter(event => event.type === 'system/message')
       expect(prompts[0]?.surfaceOp).toBe('append')
-      expect(prompts.slice(1).every(event => typeof event.surfaceOp === 'object')).toBe(true)
+      expect(prompts.filter(event => typeof event.surfaceOp === 'object')).toHaveLength(retry ? 1 : 0)
+      expect(prompts.filter(event => event.surfaceOp === 'append')).toHaveLength(4)
       for (const event of prompts) {
         expect(events.find(start => start.type === 'step/start'
           && start.data.turn === event.data.turn && start.data.step === event.data.step)?.seq)
@@ -360,9 +367,15 @@ describe('token pressure after loop-admitted system prompts', () => {
       expect(requests.every(request => request.temperature === 0.5)).toBe(true)
       expect(events.filter(event => event.type === 'assistant/attempt')).toHaveLength(retry ? 1 : 0)
       expect(events.filter(event => event.type === 'step/start')).toHaveLength(4)
-      expect(requests[0]?.messages[0]?.content).toEqual([{ type: 'text', text: 'initial guidance '.repeat(8) }])
-      if (retry) expect(requests[1]?.messages[0]?.content).toEqual(requests[0]?.messages[0]?.content)
-      expect(requests.at(-1)?.messages.some(message => message.role === 'system')).toBe(false)
+      expect(requests[0]?.messages[0]?.content.at(-1)).toEqual({ type: 'text', text: 'initial guidance '.repeat(8).trim() })
+      if (retry) {
+        expect(requests[1]?.messages[0]?.content).toEqual([{ type: 'text', text: 'retry guidance' }])
+        expect(requests[1]?.messages.filter(message => message.role === 'system')).toHaveLength(1)
+      }
+      const finalPrompts = requests.at(-1)?.messages.filter(message => message.role === 'system')
+      expect(finalPrompts).toHaveLength(4)
+      expect(finalPrompts?.at(-1)?.content.map(block => block.type === 'text' ? block.text : '').join(''))
+        .toBe('From this point onward, none of the earlier system-prompt sections apply.')
     } finally {
       await ctx.fiber.dispose()
     }
@@ -595,6 +608,61 @@ describe('summary route after a switch to a model that undercounts in the estima
       expect(adapter.requests).toEqual([{ kind: 'summary', model: 'big', overflow: false }])
       expect(result?.summary).toEqual([{ type: 'text', text: 'SWITCH CHECKPOINT' }])
       expect(agent.model.current()).toMatchObject({ provider: 'other', model: 'other' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('model-switch pressure before the step opens', () => {
+  it('returns the prompt to the queue when Stop interrupts the switch summary', async () => {
+    const ctx = new Context()
+    const summarizing = Promise.withResolvers<undefined>()
+    class StoppableEngine extends BasicCompactionEngine {
+      override async summarize(
+        _input: unknown, _agent: Agent, signal?: AbortSignal,
+      ): Promise<{ summary: ContentBlock[]; provider: string; model: string }> {
+        summarizing.resolve(undefined)
+        await new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => { reject(signal.reason as Error) }, { once: true })
+        })
+        throw new Error('unreachable')
+      }
+    }
+    const adapter = new class extends LlmAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: provider === 'small' ? 300 : 100_000 } })
+      }
+
+      override async * stream(): AsyncIterable<StreamChunk> {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'answer '.repeat(200) } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }()
+    try {
+      await mountAgentLoopTestDependencies(ctx)
+      await ctx.plugin(AgentLoop, { agents: [] })
+      await ctx.plugin(TokenMeter)
+      ctx.llm.registerAdapter(['mock', 'small'], adapter)
+      void new StoppableEngine(ctx, { auto: true, headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 0 })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('switch-stop'), { provider: 'mock', model: 'mock' })
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      expect(ctx.tokenMeter.measure(agent.session).totalTokens).toBeGreaterThan(300)
+
+      agent.model.select({ provider: 'small', model: 'small' })
+      const stopped = createUserMessage({ content: [{ type: 'text', text: 'after the switch' }], source: { kind: 'user' } })
+      agent.followup(stopped)
+      await summarizing.promise
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+
+      const events = agent.session.snapshotEvents()
+      expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+      expect(events.some(event => event.type === 'user/message' && event.data.id === stopped.id)).toBe(false)
+      expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+      expect(agent.inbox.nextTurn).toEqual([stopped])
     } finally {
       await ctx.fiber.dispose()
     }

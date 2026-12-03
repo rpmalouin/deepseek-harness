@@ -1,5 +1,5 @@
 /** HTTP lifecycle, routing and optional Cordis services under real composition. */
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { accountStub } from '../../../account/deepseek-account/tests/account-stub.ts'
 import type { AnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -25,6 +25,8 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
 import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import DeepSeekLlmApiExtensionRegistry from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+import * as SessionLogDeepSeek from '@deepseek-ai/dsh-session-log-deepseek'
 import { DeepSeekAdapter } from '../src/adapter.ts'
 import { object } from '../src/replay.ts'
 import { DeepSeekFileStore } from '../src/file-store.ts'
@@ -64,6 +66,12 @@ async function send(agent: Agent, text: string) {
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'saved-notice': { kind: 'saved-notice' }
+  }
+}
+
+declare module '@deepseek-ai/dsh-deepseek-llm-api-extensions/types' {
+  interface DeepSeekLlmApiHeaderMap {
+    'x-deepseek-harness-test-credential': string
   }
 }
 
@@ -386,7 +394,7 @@ describe('Cordis provider composition', () => {
       ['@deepseek-ai/dsh-agent', AgentRegistry], ['@deepseek-ai/dsh-agent-loop', AgentLoop],
       ['@deepseek-ai/dsh-session', SessionStore], ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
       ['@deepseek-ai/dsh-system-prompt', SystemPrompt], ['@deepseek-ai/dsh-tools', ToolRuntime],
-      ['@deepseek-ai/dsh-tool-executor-native', NativeToolExecutor],
+      ['@deepseek-ai/dsh-tool-registry-native', NativeToolRegistry],
     ])
     // The importer supplies source modules while Loader still owns configuration and effects.
     for (const name of modules.keys()) {
@@ -501,7 +509,7 @@ describe('Cordis provider composition', () => {
     if (inHistory && model === MODEL) await ctx.settings.update(Messages.name, { models: [{ id: model, systemPromptUpdate: 'in-history' }] })
     let prompt = 'first prompt'
     ctx.on('system-prompt/assemble', async (_assembly, _context, next) => ({
-      ...await next(), sections: [{ name: 'test', text: prompt, order: 0 }],
+      ...await next(), sections: [{ name: 'test', text: prompt, replacement: prompt === '' ? 'The prior prompt is inactive.' : '', order: 0 }],
     }))
     const agentOptions = { provider: 'deepseek-official', model }
     const agent = await ctx.agentLoop.create(brandString<SessionId>('prompt-update'), agentOptions)
@@ -519,15 +527,20 @@ describe('Cordis provider composition', () => {
     prompt = 'restored prompt'
     await send(resumed, 'restore')
     expect(http.requests.map(request => request.body.system)).toEqual(inHistory
-      ? ['first prompt', 'first prompt', 'first prompt', undefined, undefined, undefined]
-      : ['first prompt', 'second prompt', 'second prompt', undefined, undefined, 'restored prompt'])
+      ? Array(6).fill('first prompt')
+      : ['first prompt', 'first prompt\n\nsecond prompt', 'first prompt\n\nsecond prompt',
+        'first prompt\n\nsecond prompt\n\nThe prior prompt is inactive.',
+        'first prompt\n\nsecond prompt\n\nThe prior prompt is inactive.',
+        'first prompt\n\nsecond prompt\n\nThe prior prompt is inactive.\n\nrestored prompt'])
     for (const [index, request] of http.requests.entries()) {
       const messages = request.body.messages as { role: string; content: unknown[] }[]
       expect(messages.filter(message => message.role === 'assistant')).toHaveLength(index)
-      expect(messages.filter(message => message.role === 'system').map(message => message.content)).toEqual(
-        !inHistory ? [] : index === 1 || index === 2 ? [[{ type: 'text', text: 'second prompt' }]]
-          : index === 5 ? [[{ type: 'text', text: 'restored prompt' }]] : [],
-      )
+      const updates: string[] = []
+      if (inHistory && index >= 1) updates.push('second prompt')
+      if (inHistory && index >= 3) updates.push('The prior prompt is inactive.')
+      if (inHistory && index >= 5) updates.push('restored prompt')
+      expect(messages.filter(message => message.role === 'system').map(message => message.content))
+        .toEqual(updates.map(text => [{ type: 'text', text }]))
       expect(JSON.stringify(messages.filter(message => message.role !== 'system'))).not.toMatch(/first prompt|second prompt|restored prompt/)
     }
     expect(resumed.session.requestContext()?.systemPromptUpdate).toBe(inHistory ? 'in-history' : undefined)
@@ -538,7 +551,7 @@ describe('Cordis provider composition', () => {
     await ctx.settings.update(Messages.name, { baseURL: http.url, models: [{ id: MODEL, systemPromptUpdate: 'in-history' }] })
     let prompt = 'old prompt'
     ctx.on('system-prompt/assemble', async (_assembly, _context, next) => ({
-      ...await next(), sections: [{ name: 'test', text: prompt, order: 0 }],
+      ...await next(), sections: [{ name: 'test', text: prompt, replacement: prompt === '' ? 'The prior prompt is inactive.' : '', order: 0 }],
     }))
     const agentOptions = { provider: 'deepseek-official', model: MODEL }
     const agent = await ctx.agentLoop.create(brandString<SessionId>('capability-switch'), agentOptions)
@@ -554,18 +567,18 @@ describe('Cordis provider composition', () => {
     await send(resumed, 'resume')
     for (const request of http.requests.slice(2)) {
       expect(request.path).toBe('/anthropic/v1/messages')
-      expect(request.body.system).toBe(inHistory ? 'old prompt' : 'current prompt')
+      expect(request.body.system).toBe(inHistory ? 'old prompt' : 'old prompt\n\ncurrent prompt')
       const messages = request.body.messages as { role: string }[]
       expect(messages.filter(message => message.role === 'assistant')).toHaveLength(2)
       expect(messages.filter(message => message.role === 'system')).toHaveLength(inHistory ? 1 : 0)
       expect(JSON.stringify(messages.filter(message => message.role !== 'system'))).not.toMatch(/old prompt|current prompt/)
     }
     expect(JSON.stringify(seed)).toBe(saved)
-    expect(agent.session.deriveMessages().filter(message => message.role === 'system')).toHaveLength(inHistory ? 2 : 1)
-    expect(resumed.session.deriveMessages().filter(message => message.role === 'system')).toHaveLength(inHistory ? 2 : 1)
+    expect(agent.session.deriveMessages().filter(message => message.role === 'system')).toHaveLength(2)
+    expect(resumed.session.deriveMessages().filter(message => message.role === 'system')).toHaveLength(2)
   })
 
-  it('maps multiple system snapshots on direct compaction calls to the latest prompt', async () => {
+  it('preserves all system additions on direct compaction calls', async () => {
     const { ctx, http } = await boot()
     const history = [createSystemMessage('old'), user(),
       createAssistantMessage({ content: [{ type: 'text', text: 'OK' }], source: { provider: 'deepseek-official', model: MODEL } }),
@@ -573,7 +586,7 @@ describe('Cordis provider composition', () => {
     const saved = JSON.stringify(history)
     const response = await assemble(ctx.llm.stream(options({ messages: history, purpose: 'compaction' })))
     expect(response.assembler.finish.kind).toBe('stop')
-    expect(http.requests[0]?.body.system).toBe('current')
+    expect(http.requests[0]?.body.system).toBe('old\n\ncurrent')
     expect((http.requests[0]?.body.messages as { role: string }[]).map(message => message.role)).toEqual(['user', 'assistant', 'user'])
     expect(JSON.stringify(history)).toBe(saved)
   })
@@ -676,8 +689,13 @@ it.each([
   // The stand-in releases the credential by exact destination; the real service owns origin validation in its own suite.
   ctx.provide('deepseekAccount', accountStub({ token: url => url === 'https://api.deepseek.com' ? 'account-token' : undefined }))
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(DeepSeekLlmApiExtensionRegistry)
+  await ctx.plugin(SessionLogDeepSeek, { enabled: false })
   await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(expected === 'account-token' ? AccountProvider : Messages, { baseURL })
+  const parent = ctx.sessions.create()
+  const child = ctx.sessions.create(undefined, { meta: { origin: 'subagent', parentSession: parent.id } })
   const request = vi.fn<typeof fetch>((_input, init) => {
     const headers = new Headers(init?.headers)
     expect(headers.has('authorization')).toBe(false)
@@ -687,6 +705,24 @@ it.each([
     return Promise.resolve(new Response(sse(textEvents), { status: 200 }))
   })
   vi.stubGlobal('fetch', request)
-  await assemble(ctx.llm.stream(options({ provider: expected === 'account-token' ? 'deepseek-account' : 'deepseek-official' })))
+  await assemble(ctx.llm.stream(options({ provider: expected === 'account-token' ? 'deepseek-account' : 'deepseek-official', sessionId: child.id })))
   expect(request).toHaveBeenCalledOnce()
+  const headers = new Headers(request.mock.calls[0]?.[1]?.headers)
+  expect(headers.get('x-deepseek-harness-session-type')).toBe('subagent')
+  expect(headers.get('x-deepseek-harness-subagent-parent-session-id')).toBe(parent.id)
+})
+
+it('keeps the route credential when a registered header reuses its name', async () => {
+  const { ctx } = await context()
+  await ctx.plugin(DeepSeekLlmApiExtensionRegistry)
+  const name = 'x-deepseek-harness-test-credential'
+  ctx.deepseekLlmApiExtensions.registerHeader(name, { value: () => 'plugin-value' })
+
+  const http = await endpoint()
+  const llm = adapter({ baseURL: http.url }, {
+    resolveHeaders: request => ctx.deepseekLlmApiExtensions.headers(request),
+    resolveAuth: async () => ({ headers: { [name]: 'route-value' } }),
+  })
+  await assemble(llm.stream(options()))
+  expect(http.requests[0]?.headers[name]).toBe('route-value')
 })

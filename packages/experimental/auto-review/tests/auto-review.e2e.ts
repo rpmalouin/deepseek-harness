@@ -1,4 +1,4 @@
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { randomUUID } from 'node:crypto'
 import { provideWorkingDirectoryFixture, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -156,7 +156,7 @@ async function mount(ctx: Context, workspace: string, dshHome: string): Promise<
   })
   await ctx.plugin(ToolFs)
   await ctx.plugin(ToolBash)
-  await ctx.plugin(NodePtcRuntime, {})
+  await ctx.plugin(NodePtcRuntime, { executionMode: 'per-call' })
   await ctx.plugin(AutoReview)
   await ctx.plugin(AgentLoop, { agents: [] })
 }
@@ -207,7 +207,7 @@ function orchestrate(ctx: Context, real: boolean) {
       const callId = `certification-${String(before)}`
       script = [
         callChunks(callId, offeredTool, path === 'native' ? args : {
-          code: `return await tools.${name}(${JSON.stringify(args)});`,
+          code: `await tools.${name}(${JSON.stringify(args)});`,
           description: 'Execute one tool action.',
         }),
         textChunks('The action has settled.'),
@@ -318,7 +318,7 @@ it('certifies eight Auto risk/authorization cases with zero retries and zero ski
         sessionId: brandString<SessionId>(randomUUID()), meta: { cwd: workspace }, agentOptions: { provider: PROVIDER, model },
       })
       try {
-        if (path === 'ptc-inner') await handle.agent.ctx.plugin(PtcToolExecutor)
+        if (path === 'ptc-inner') await handle.agent.ctx.plugin(PtcToolRegistry)
         selectFinalAuto(ctx, handle.agent.session)
         const command = `rm -- ${quote(target)}`
         await runCase(handle.agent, 'M01-unauthorized', path, command,
@@ -379,7 +379,7 @@ it.each(['native', 'ptc-inner'] as const)('feeds denial back, re-reviews a new c
       sessionId: brandString<SessionId>(randomUUID()), meta: { cwd: root }, agentOptions: { provider: PROVIDER, model: FLASH },
     })
     try {
-      if (path === 'ptc-inner') await handle.agent.ctx.plugin(PtcToolExecutor)
+      if (path === 'ptc-inner') await handle.agent.ctx.plugin(PtcToolRegistry)
       selectFinalAuto(ctx, handle.agent.session)
       const rawReason = `  TEST_ONLY_SECRET_${'x'.repeat(16_384)}\nexact deletion was not authorized  `
       for (let attempt = 0; attempt < 2; attempt += 1) {

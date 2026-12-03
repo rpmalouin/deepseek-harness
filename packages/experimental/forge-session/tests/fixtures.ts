@@ -9,7 +9,7 @@ import SessionStore from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { GH_COMMANDS } from '@deepseek-ai/dsh-experimental-forge-github/src/commands.ts'
-import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import ForgeSessionService from '../src/index.ts'
 import type { Config, ForgeCommandRule } from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -203,6 +203,16 @@ const turns = new WeakMap<Session, number>()
  * @param calls - shell calls with their rendered results.
  */
 export function shellTurn(session: Session, calls: readonly ShellCall[]): void {
+  startShellTurn(session, calls)()
+}
+
+/**
+ * Append a turn in which the model runs `calls` in a single step, up to their results.
+ * @param session - live Session receiving the events.
+ * @param calls - shell calls with their rendered results.
+ * @returns appends the end of the step and of the turn.
+ */
+export function startShellTurn(session: Session, calls: readonly ShellCall[]): () => void {
   const turn = (turns.get(session) ?? 0) + 1
   turns.set(session, turn)
   const step = 1
@@ -228,8 +238,10 @@ export function shellTurn(session: Session, calls: readonly ShellCall[]): void {
       message: createToolResultMessage({ callId: brandString<ToolCallId>(call.callId), content: [{ type: 'text', text: call.output }], isError: call.isError ?? false }),
     }, { surfaceOp: 'append' })
   }
-  session.append('step/end', { turn, step })
-  session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  return () => {
+    session.append('step/end', { turn, step })
+    session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  }
 }
 
 /** One shell call inside a program, the text its settled dispatch carries, and its tool arguments. */

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
   ChatConversationViewNode, ConversationNode,
@@ -52,12 +52,22 @@ const useDetachedChat: ChatNodeViewProps['useChat'] = bindSnapshotSelector({
 interface MessageItemProps {
   readonly node: ConversationNode
   readonly t: ChatNodeViewProps['t']
+  readonly openCompaction?: React.ComponentProps<typeof CompactionNodeView>['openCompaction']
   readonly referenceLabels?: readonly string[]
   readonly skillNames?: readonly string[]
+  /** Whether the retry chain's owning turn ended with an error. */
+  readonly retryFailed?: boolean
+  /** Whether the latest retried request is still in flight. */
+  readonly retryInFlight?: boolean
+  /** Whether the Turn shows its step runs behind group headers. */
+  readonly stepRunsGrouped?: boolean
 }
 
 /** Legacy-node fixture adapter for the independently registered renderers. */
-function MessageItem({ node, t: translate, referenceLabels, skillNames }: MessageItemProps) {
+function MessageItem({
+  node, t: translate, openCompaction, referenceLabels, skillNames,
+  retryFailed = false, retryInFlight = false, stepRunsGrouped = false,
+}: MessageItemProps) {
   const kind = node.kind === 'assistant' ? 'assistant-step' : node.kind
   const viewNode: ChatConversationViewNode = {
     key: `fixture:${node.kind}:${node.seq}`,
@@ -68,7 +78,7 @@ function MessageItem({ node, t: translate, referenceLabels, skillNames }: Messag
     location: { kind: 'session' },
     visibility: 'visible',
     data: node.kind === 'model-retry'
-      ? { attempts: [node], current: node }
+      ? { attempts: [node], current: node, inFlight: retryInFlight, failed: retryFailed }
       : (node.kind === 'user' || node.kind === 'steering') && (referenceLabels !== undefined || skillNames !== undefined)
         ? {
           ...node,
@@ -83,7 +93,7 @@ function MessageItem({ node, t: translate, referenceLabels, skillNames }: Messag
   }
   const props: Partial<Omit<ChatNodeViewProps, 'node'>> & { node: ChatConversationViewNode } = {
     node: viewNode, t: translate, loadImage: unusedImageLoader, renderFactorySlot: renderUserFactory,
-    openFile: vi.fn(), useChat: useDetachedChat,
+    openFile: vi.fn(), useChat: useDetachedChat, stepRunsGrouped,
   }
   switch (node.kind) {
     case 'user':
@@ -93,7 +103,8 @@ function MessageItem({ node, t: translate, referenceLabels, skillNames }: Messag
     case 'context':
       return <ContextMessageNodeView {...props as ChatNodeViewProps<'context'>} />
     case 'compaction':
-      return <CompactionNodeView {...props as ChatNodeViewProps<'compaction'>} />
+      return <CompactionNodeView {...props as ChatNodeViewProps<'compaction'>}
+        openCompaction={openCompaction ?? vi.fn()} useCompactionPreview={select => select(openCompaction !== undefined)} />
     case 'model-retry':
       return <RetryNodeView {...props as ChatNodeViewProps<'model-retry'>} />
     case 'unknown':
@@ -869,57 +880,47 @@ describe('MessageItem arms', () => {
     expect(unknownView.getByText(/未知 surface 事件：surface\/next/)).toBeTruthy()
   })
 
-  it('a compaction marker discloses its summary and never shows the framed checkpoint', () => {
+  it.each([
+    [{ status: 'running' }, 'running', t('message.compaction.running')],
+    [{ status: 'interrupted' }, 'error', t('message.taskStopped')],
+    [{ status: 'ended' }, 'ok', t('command.done')],
+    [{ status: 'ended', error: 'Failure\nDetails' }, 'error', 'Failure Details'],
+  ] as const)('renders automatic compaction progress %j', (progress, state, summary) => {
+    const node = { data: { kind: 'compaction-progress', ...progress } }
+    const view = render(<CompactionNodeView {...{ node, t } as ChatNodeViewProps<'compaction'>}
+      useCompactionPreview={select => select(false)} openCompaction={vi.fn()} />)
+    expect(view.container.querySelector(`[data-state="${state}"]`)).toBeTruthy()
+    expect(view.getByText(summary)).toBeTruthy()
+  })
+
+  it('a compaction marker opens its summary seq in the Sidebar and never shows the framed checkpoint', () => {
+    const openCompaction = vi.fn<(seq: number, signal: AbortSignal) => Promise<string | null>>(async () => null)
     const view = render(
-      <MessageItem t={t} node={{
-        kind: 'compaction', seq: 5, time: 1_000,
-        summary: '## 摘要标题\n\n保留的事实。',
-        summaryEventSeq: 4,
+      <MessageItem t={t} openCompaction={openCompaction} node={{
+        kind: 'compaction', seq: 5, summaryEventSeq: 4, time: 1_000,
         shadowedItemCount: 16,
         shadowedTokenCount: 11_309,
       }}
       />,
     )
-    const row = view.getByRole('button', { name: /上下文已压缩/ })
-    expect(row.getAttribute('aria-expanded')).toBe('false')
+    const row = view.getByRole('button', { name: /上下文已压缩.*在侧栏查看压缩摘要/ })
+    expect(row).toHaveProperty('disabled', false)
+    expect(row.getAttribute('aria-expanded')).toBeNull()
     expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
-    expect(view.queryByText(/保留的事实/)).toBeNull()
     fireEvent.click(row)
-    expect(row.getAttribute('aria-expanded')).toBe('true')
-    expect(view.getByRole('heading', { name: '摘要标题' })).toBeTruthy()
-    fireEvent.click(row)
-    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(openCompaction).toHaveBeenCalledExactlyOnceWith(4, expect.any(AbortSignal))
+    expect(view.container.querySelector('[class*="compactionBody"]')).toBeNull()
   })
 
-  it('anchors the sticky-header selector: the compaction body sits under compactionRow only while open', () => {
-    const view = render(
-      <MessageItem t={t} node={{
-        kind: 'compaction', seq: 5, time: 1_000,
-        summary: '## 摘要标题\n\n保留的事实。',
-        summaryEventSeq: 4,
-        shadowedItemCount: 16,
-        shadowedTokenCount: 11_309,
-      }}
-      />,
-    )
-    // Collapsed there is no body sibling, so the rule's `:has(.compactionBody)`
-    // gate never matches.
-    expect(view.container.querySelector('[class*="compactionRow"] [class*="compactionBody"]')).toBeNull()
-    fireEvent.click(view.getByRole('button', { name: /上下文已压缩/ }))
-    expect(view.container.querySelector('[class*="compactionRow"] [class*="compactionBody"]')).not.toBeNull()
-  })
-
-  it('a marker whose cited summary event fell outside the window is not expandable', () => {
+  it('a marker without a Sidebar opener is disabled and keeps neutral copy without counts', () => {
     const view = render(<MessageItem t={t} node={{
-      kind: 'compaction', seq: 6, time: 1_000, summary: null,
-      summaryEventSeq: null, shadowedItemCount: null, shadowedTokenCount: null,
+      kind: 'compaction', seq: 6, summaryEventSeq: 5, time: 1_000, shadowedItemCount: null, shadowedTokenCount: null,
     }} />)
     const row = view.getByRole('button', { name: /上下文已压缩/ })
     expect(row).toHaveProperty('disabled', true)
-    expect(row.getAttribute('aria-expanded')).toBeNull()
-    expect(view.getByText('压缩摘要不可用')).toBeTruthy()
-    fireEvent.click(row) // a disabled control stays collapsed
-    expect(row.getAttribute('aria-expanded')).toBeNull()
+    expect(view.getByText('较早的历史已压缩为摘要')).toBeTruthy()
+    expect(view.queryByText('在侧栏查看压缩摘要')).toBeNull()
+    fireEvent.click(row)
   })
 
   it('collapses retry details behind the durable model retry status', () => {
@@ -946,13 +947,15 @@ describe('MessageItem arms', () => {
         }}
       />,
     )
-    const details = view.container.querySelector('details')
-    const summary = view.container.querySelector('summary')
-    expect(details?.open).toBe(false)
-    expect(details?.dataset.active).toBe('true')
+    const row = view.container.querySelector('[data-retry-row]') as HTMLElement
+    const summary = row.querySelector('[data-disclosure-row]') as HTMLElement
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+    expect(row.dataset.active).toBe('true')
+    expect(row.dataset.failed).toBeUndefined()
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 3s')
-    expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：2500毫秒')
-    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：连接被重置')
+    expect(within(summary).getAllByText('正在重试模型请求（1/2）').length).toBeGreaterThan(0)
+    expect(within(summary).getAllByText('3s').length).toBeGreaterThan(0)
+    expect(view.queryByText('重试延迟：')).toBeNull()
 
     act(() => { vi.advanceTimersByTime(1_100) })
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 2s')
@@ -982,9 +985,10 @@ describe('MessageItem arms', () => {
     )
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（2/2） · 4s')
 
-    if (summary === null) throw new Error('retry summary missing')
     fireEvent.click(summary)
-    expect(details?.open).toBe(true)
+    expect(summary.getAttribute('aria-expanded')).toBe('true')
+    expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：3500毫秒')
+    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：再次断开')
 
     view.rerender(
       <MessageItem t={t} node={{
@@ -1005,7 +1009,7 @@ describe('MessageItem arms', () => {
       }}
       />,
     )
-    expect(details?.dataset.active).toBeUndefined()
+    expect(row.dataset.active).toBeUndefined()
     expect(view.getByRole('status').textContent).toBe('已重试模型请求（2/2） · 4s')
 
     view.rerender(
@@ -1048,6 +1052,73 @@ describe('MessageItem arms', () => {
       />,
     )
     expect(view.getByRole('status').textContent).toBe('模型请求重试已取消（1/2） · 4s')
+  })
+
+  it('keeps the retrying label while the retried request is in flight', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 2, delayMs: 1_000,
+      failure: { code: 'SERVER', message: 'unavailable' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} retryInFlight />)
+    const row = view.container.querySelector('[data-retry-row]') as HTMLElement
+    expect(row.dataset.active).toBe('true')
+    expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 1s')
+    view.rerender(<MessageItem t={t} node={node} />)
+    expect(row.dataset.active).toBeUndefined()
+    expect(view.getByRole('status').textContent).toBe('已重试模型请求（1/2） · 1s')
+  })
+
+  it('marks an empty model answer with the warning glyph', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 1, delayMs: 1_000,
+      failure: { code: 'EMPTY_RESPONSE', message: 'empty' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} retryFailed />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-warning-outline-regular')
+  })
+
+  it('marks a retry row beside step-group headers for the header type size', () => {
+    const node = {
+      kind: 'model-retry', retryId: RETRY_ID, seq: 9, time: 20_000, retryState: 'started', turn: 1, step: 1,
+      provider: 'mock', mode: 'normal', policyKey: 'mock-normal', retry: 1, maxRetries: 2, delayMs: 1_000,
+      failure: { code: 'SERVER', message: 'unavailable' },
+    } as const satisfies ConversationNode
+    const flat = render(<MessageItem t={t} node={node} />)
+    const flatClass = (flat.container.querySelector('[data-retry-row]') as HTMLElement).className
+    flat.unmount()
+    const grouped = render(<MessageItem t={t} node={node} stepRunsGrouped />)
+    expect((grouped.container.querySelector('[data-retry-row]') as HTMLElement).className).not.toBe(flatClass)
+  })
+
+  it('swaps the retry glyph for the alert variant once the chain finally fails', () => {
+    const node = {
+      kind: 'model-retry',
+      retryId: RETRY_ID,
+      seq: 9,
+      time: 20_000,
+      retryState: 'started',
+      turn: 1,
+      step: 1,
+      provider: 'mock',
+      mode: 'normal',
+      policyKey: 'mock-normal',
+      retry: 1,
+      maxRetries: 1,
+      delayMs: 1_000,
+      failure: { code: 'TRANSPORT', message: '连接被重置' },
+    } as const satisfies ConversationNode
+    const view = render(<MessageItem t={t} node={node} />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-wifi-outline-regular')
+    expect((view.container.querySelector('[data-retry-row]') as HTMLElement).dataset.failed).toBeUndefined()
+
+    view.rerender(<MessageItem t={t} node={node} retryFailed />)
+    expect(view.container.querySelector('[data-retry-row] svg')?.getAttribute('data-icon'))
+      .toBe('dsw-icon-wifi-off-outline-regular')
+    expect((view.container.querySelector('[data-retry-row]') as HTMLElement).dataset.failed).toBe('true')
   })
 
 })

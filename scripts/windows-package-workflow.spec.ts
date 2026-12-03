@@ -79,7 +79,7 @@ it('routes manual packaging to the dedicated runner with explicit preset and sig
   expect(workflow.on.workflow_dispatch!.inputs.build_version!.required).toBe(false)
   expect(workflow.on.workflow_dispatch!.inputs.version_mode!.default).toBe('default')
   expect(workflow.on.workflow_dispatch!.inputs.source_ref!.default).toBe('master')
-  expect(workflow.on.workflow_dispatch!.inputs.update_channel!.default).toBe('nightly')
+  expect(workflow.on.workflow_dispatch!.inputs.update_channel).toMatchObject({ options: ['stable', 'nightly'], default: 'stable' })
   expect(job.env.PACKAGE_VERSION_MODE).toBe("${{ inputs.version_mode == 'follow-dsh' && 'product' || inputs.version_mode == 'build-number' && 'auto' || inputs.version_mode }}")
   expect(job.env.PACKAGE_SOURCE_REF).toBe('${{ inputs.source_ref }}')
   expect(job.env.DSH_DESKTOP_UPDATE_CHANNEL).toBe('${{ inputs.update_channel }}')
@@ -196,7 +196,7 @@ it.skipIf(process.platform !== 'win32')('stages helpers that remain usable when 
     const temporary = resolve(directory, 'temporary')
     mkdirSync(scripts, { recursive: true })
     mkdirSync(temporary)
-    for (const name of ['windows-packaging-priority.ps1']) {
+    for (const name of ['windows-packaging-priority.ps1', 'windows-packaging-summary.mjs']) {
       writeFileSync(resolve(scripts, name), readFileSync(resolve(root, 'apps/desktop/scripts', name)))
     }
     const stage = resolve(directory, 'stage.ps1')

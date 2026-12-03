@@ -7,8 +7,8 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { allowAllAccess, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
-import { HoverCardGroup, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+import { HoverCardGroup, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { RowDragProps } from '../src/client/rows/Rows.tsx'
 import {
@@ -54,23 +54,23 @@ function realDoubleClick(el: Element): void {
 }
 
 function SessionNodeItem({ renderSlot = renderNoRowEntries, onRenameRequest = () => {}, renderFactorySlot = renderMenuButton,
-  useContextMenuTarget = select => select(null), useSessionAccess = allowAllAccess.useSessionAccess, ...props }: Omit<
-    SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useSessionAccess' | 'useContextMenu'
-  > & Partial<Pick<SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useSessionAccess' | 'useContextMenu'>>) {
+  useContextMenuOpener = select => select(null), useSessionAccess = allowAllAccess.useSessionAccess, ...props }: Omit<
+    SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useSessionAccess' | 'useContextMenu'
+  > & Partial<Pick<SessionNodeItemProps, 'renderSlot' | 'onRenameRequest' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useSessionAccess' | 'useContextMenu'>>) {
   return <SessionNodeItemComponent {...props} renderSlot={renderSlot} onRenameRequest={onRenameRequest}
     useContextMenu={props.useContextMenu ?? contextMenuHook()} renderFactorySlot={renderFactorySlot}
-    useContextMenuTarget={useContextMenuTarget} useSessionAccess={useSessionAccess} />
+    useContextMenuOpener={useContextMenuOpener} useSessionAccess={useSessionAccess} />
 }
 
 // Direct header specs hold every access answer unless the case refuses one.
 function ProjectRowItem({
   useWorkspaceAccess = allowAllAccess.useWorkspaceAccess,
-  renderFactorySlot = renderMenuButton, useContextMenuTarget = select => select(null), ...props
-}: Omit<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>
-  & Partial<Pick<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>>) {
+  renderFactorySlot = renderMenuButton, useContextMenuOpener = select => select(null), ...props
+}: Omit<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
+  & Partial<Pick<ProjectRowItemProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>>) {
   return <ProjectRowItemComponent {...props} useWorkspaceAccess={useWorkspaceAccess}
     useContextMenu={props.useContextMenu ?? contextMenuHook()} renderFactorySlot={renderFactorySlot}
-    useContextMenuTarget={useContextMenuTarget} />
+    useContextMenuOpener={useContextMenuOpener} />
 }
 
 /** Half detection reads the row rect; jsdom rects are all-zero by default. */
@@ -155,6 +155,11 @@ describe('Workspace and Session hover handoff', () => {
   })
 })
 
+/** jsdom lacks DragEvent — fireEvent builds no dataTransfer, which a Session row reads at drag end. */
+function dragEnd(row: Element, dropEffect: DataTransfer['dropEffect'] = 'none'): void {
+  fireEvent.dragEnd(row, { dataTransfer: { dropEffect } })
+}
+
 const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() }
 
 /** jsdom lacks DragEvent — the fireEvent fallback drops clientY, so pin it on the built event. */
@@ -172,7 +177,7 @@ describe('native row drag previews', () => {
       ? <ProjectRowItem group={{
         key: 'workspace', workspaceId: wid('workspace'), cwd: '/workspace', createdAt: 0,
         label: 'Draggable row', sessionCount: 0, expanded: true, containsCurrent: false, sessions: [],
-      }} onToggle={vi.fn()} onCreate={vi.fn()} drag={drag} t={t} />
+      }} onToggle={vi.fn()} onCreate={vi.fn()} drag={{ start: drag.start, end: () => { drag.end(false) } }} t={t} />
       : <SessionNodeItem node={{
         id: sid('session'), title: 'Draggable row', blank: false, running: false,
         runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
@@ -196,11 +201,11 @@ describe('native row drag previews', () => {
   it.each(['workspace', 'session'] as const)('uses an inert offscreen %s copy without changing the source row', (kind) => {
     const { row, drag, transfer, start } = fixture(kind)
     const originalStyle = row.getAttribute('style')
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(drag.end).not.toHaveBeenCalled()
     const image = start()
     expect(transfer.setDragImage).toHaveBeenCalledWith(image, 65, 12)
-    expect(transfer.effectAllowed).toBe('move')
+    expect(transfer.effectAllowed).toBe(kind === 'session' ? 'copyMove' : 'move')
     expect(transfer.setData).toHaveBeenCalledWith('text/plain', kind)
     expect(drag.start).toHaveBeenCalledOnce()
     expect(image.parentElement).toBe(document.body)
@@ -229,7 +234,7 @@ describe('native row drag previews', () => {
     expect(vi.mocked(drag.start).mock.invocationCallOrder[0])
       .toBeLessThan(transfer.setDragImage.mock.invocationCallOrder[0]!)
     expect(image.isConnected).toBe(false)
-    fireEvent.dragEnd(screen.getByRole('treeitem'))
+    dragEnd(screen.getByRole('treeitem'))
     expect(drag.end).toHaveBeenCalledOnce()
   })
 
@@ -241,7 +246,7 @@ describe('native row drag previews', () => {
       runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: true,
     }} currentId={undefined} now={0} onOpen={vi.fn()} drag={drag} t={t} />)
     expect(row.getAttribute('draggable')).toBe('false')
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(image.isConnected).toBe(false)
     expect(drag.end).toHaveBeenCalledOnce()
   })
@@ -252,7 +257,7 @@ describe('native row drag previews', () => {
     const second = start()
     expect(first.isConnected).toBe(false)
     expect(second.isConnected).toBe(true)
-    fireEvent.dragEnd(row)
+    dragEnd(row)
     expect(second.isConnected).toBe(false)
     expect(drag.end).toHaveBeenCalledOnce()
     const third = start()
@@ -450,7 +455,8 @@ describe('workspace browser rows', () => {
   it('keeps a title marqueed while its context menu owns the hover highlight', () => {
     const node: SessionNode = { id: sid('context-crawl'), title: 'A long Session title', blank: false,
       running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false }
-    const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t }
+    const openMenu = vi.fn()
+    const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t, useContextMenu: contextMenuHook(openMenu) }
     const view = render(<SessionNodeItem {...props} />)
     const row = screen.getByRole('treeitem')
     const title = screen.getByText(node.title).parentElement as HTMLElement
@@ -458,12 +464,29 @@ describe('workspace browser rows', () => {
     Object.defineProperty(title, 'clientWidth', { value: 160, configurable: true })
     fireEvent.pointerEnter(row)
     expect(title.style.getPropertyValue('--dsh-marquee-range')).toBe('240px')
-    view.rerender(<SessionNodeItem {...props} useContextMenuTarget={select => select({ kind: 'session',
-      value: { sessionId: node.id, displayTitle: node.title } })} />)
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+    const opener = openMenu.mock.lastCall?.[2] as string
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select(opener)} />)
     fireEvent.pointerLeave(row)
     expect(title.hasAttribute('data-marquee')).toBe(true)
     view.rerender(<SessionNodeItem {...props} />)
     expect(title.hasAttribute('data-marquee')).toBe(false)
+  })
+
+  it('pins its hover affordances only for a menu this row opened', () => {
+    const node: SessionNode = { id: sid('own-menu'), title: 'Own menu', blank: false,
+      running: false, runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false }
+    const openMenu = vi.fn()
+    const props = { node, currentId: undefined, now: 0, onOpen: vi.fn(), t, useContextMenu: contextMenuHook(openMenu) }
+    const view = render(<SessionNodeItem {...props} />)
+    const row = screen.getByRole('treeitem')
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
+    const opener = openMenu.mock.lastCall?.[2] as string
+    // The conversation title opens a menu for the same Session under its own opener.
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select('conversation-title')} />)
+    expect(row.className).not.toContain(rowCss.menuOpen)
+    view.rerender(<SessionNodeItem {...props} useContextMenuOpener={select => select(opener)} />)
+    expect(row.className).toContain(rowCss.menuOpen)
   })
 
   it('shows the green unread dot only on an unread session (live activity wins the slot)', () => {
@@ -600,13 +623,18 @@ describe('workspace browser rows', () => {
     const view = render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()}
       useContextMenu={contextMenuHook(openMenu)} renderFactorySlot={renderFactorySlot} t={t} />)
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 36, clientY: 48 })
-    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 36, y: 48 })
+    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 36, y: 48 }, expect.any(String))
+    const opener = openMenu.mock.lastCall?.[2] as string
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
-      target, label: '工作区“Project”的操作', className: rowCss.iconButton,
+      target, label: '工作区“Project”的操作', size: 'row', opener,
     })
     expect(onToggle).not.toHaveBeenCalled()
+    // A menu for the same Workspace opened by another element leaves the row unchanged.
     view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
-      useContextMenuTarget={select => select(target)} />)
+      useContextMenuOpener={select => select('elsewhere')} />)
+    expect(screen.getByRole('treeitem').className).not.toContain(rowCss.menuOpen)
+    view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
+      useContextMenuOpener={select => select(opener)} />)
     expect(screen.getByRole('treeitem').className).toContain(rowCss.menuOpen)
   })
 
@@ -668,7 +696,14 @@ describe('workspace browser rows', () => {
       onRenameRequest={onRenameRequest} useSessionAccess={useSessionAccess} t={t} />)
     expect(useSessionAccess).toHaveBeenCalledWith(sid('s1'), 'session/rename')
     expect(useSessionAccess).toHaveBeenCalledWith(sid('s1'), 'workspace/insertSessionBefore')
-    expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('false')
+    // Without reorder access the row still drags its Session to other drop targets, as a copy only.
+    expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('true')
+    const transfer = { effectAllowed: '', setData: vi.fn(), setDragImage: vi.fn() }
+    fireEvent.dragStart(screen.getByRole('treeitem'), { dataTransfer: transfer })
+    expect(transfer.effectAllowed).toBe('copy')
+    expect(transfer.setData.mock.calls).toEqual([['application/x-dsh-session', 's1']])
+    expect(drag.start).not.toHaveBeenCalled()
+    dragEnd(screen.getByRole('treeitem'))
     fireEvent.doubleClick(screen.getByText('One'))
     expect(onRenameRequest).not.toHaveBeenCalled()
 
@@ -899,9 +934,9 @@ describe('workspace browser rows', () => {
     render(<SessionNodeItem node={node} currentId={sid('other')} now={0} onOpen={onOpen}
       useContextMenu={contextMenuHook(openMenu)} renderFactorySlot={renderFactorySlot} t={t} />)
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 31, clientY: 47 })
-    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 31, y: 47 })
+    expect(openMenu).toHaveBeenLastCalledWith(target, { x: 31, y: 47 }, expect.any(String))
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
-      target, label: '会话“One”的操作', className: rowCss.iconButton,
+      target, label: '会话“One”的操作', size: 'row', opener: openMenu.mock.lastCall?.[2] as string,
     })
     expect(onOpen).not.toHaveBeenCalled()
     cleanup()
@@ -1025,7 +1060,10 @@ describe('workspace browser rows', () => {
         id: sid('s1'), title: 'Hovered', blank: false, running: true,
         runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
       }
-      const view = render(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t} />)
+      const openMenu = vi.fn()
+      const useContextMenu = contextMenuHook(openMenu)
+      const view = render(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t}
+        useContextMenu={useContextMenu} />)
       const wrapper = screen.getByRole('treeitem').parentElement as HTMLElement
       fireEvent.pointerEnter(wrapper)
       act(() => { vi.advanceTimersByTime(800) })
@@ -1035,8 +1073,10 @@ describe('workspace browser rows', () => {
       expect(screen.getAllByText('进行中')).toHaveLength(2)
       fireEvent.pointerLeave(wrapper)
       // Menu open (disabled=true) suppresses the card for the same hover.
+      fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 10, clientY: 10 })
+      const opener = openMenu.mock.lastCall?.[2] as string
       view.rerender(<SessionNodeItem node={node} currentId={undefined} now={60_000} onOpen={vi.fn()} t={t}
-        useContextMenuTarget={select => select({ kind: 'session', value: { sessionId: node.id, displayTitle: node.title } })} />)
+        useContextMenu={useContextMenu} useContextMenuOpener={select => select(opener)} />)
       fireEvent.pointerEnter(wrapper)
       act(() => { vi.advanceTimersByTime(1000) })
       expect(screen.queryByText('1分钟前')).toBeNull()
@@ -1178,8 +1218,12 @@ describe('workspace browser rows', () => {
     fireEvent.drop(row, { dataTransfer })
     expect(inactive.hover).not.toHaveBeenCalled()
     expect(inactive.drop).not.toHaveBeenCalled()
-    fireEvent.dragEnd(row)
-    expect(inactive.end).toHaveBeenCalledOnce()
+    dragEnd(row)
+    expect(inactive.end).toHaveBeenCalledExactlyOnceWith(false)
+    // A copy accepted by another drop target tells the owner to discard the marker.
+    fireEvent.dragStart(row, { dataTransfer })
+    dragEnd(row, 'copy')
+    expect(inactive.end).toHaveBeenLastCalledWith(true)
 
     const active = dragProps({ active: true, marker: 'before' })
     rerender(
@@ -1226,8 +1270,8 @@ describe('workspace browser rows', () => {
     }} currentId={undefined} now={0} onOpen={vi.fn()} drag={drag} t={t} />)
     const row = screen.getByRole('treeitem')
     expect(row.getAttribute('draggable')).toBe('false')
-    fireEvent.dragEnd(row.firstElementChild!)
-    fireEvent.dragEnd(row)
+    dragEnd(row.firstElementChild!)
+    dragEnd(row)
     expect(drag.end).not.toHaveBeenCalled()
   })
 

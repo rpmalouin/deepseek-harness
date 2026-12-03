@@ -76,12 +76,8 @@
 }
 
 /* Compaction marker: one 24px row with a context icon at rest and a
-   hover/focus disclosure for the summary body. */
+   hover/focus chevron for opening the checkpoint in the right Sidebar. */
 .compactionRow {
-  /* The toggle's line, and the band a pinned toggle occupies. The button's
-     height and the offset that holds a summary's code banner below that band
-     are the same measurement, so both read it from here. */
-  --dsh-compaction-header-height: calc(24px + var(--dsh-content-font-delta, 0px));
   padding: 2px 0;
 }
 
@@ -89,7 +85,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  height: var(--dsh-compaction-header-height);
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
   padding: 0;
   border: none;
@@ -99,43 +95,6 @@
   transition: color 100ms ease;
   font: inherit;
   text-align: left;
-}
-
-/* The summary body flows uncapped with the page, so a long checkpoint summary
-   carries this toggle off the top of the viewport. Pin it to the conversation
-   scroll container's top while the row is open (the body is a sibling rendered
-   only when expanded); the base background masks the prose scrolling under it.
-   The square corners apply for as long as the row is open, pinned or not: the
-   fill is what masks the prose, and rounded corners would leave that prose visible
-   in the corners. z-index outranks the markdown code block's own sticky banner
-   (z-index 6 in CodeBlock.module.css); that banner itself stops below this
-   toggle (rule below), so a summary's fenced code block never puts a control
-   inside the toggle's band. */
-.compactionRow:has(.compactionBody) .compactionButton {
-  position: sticky;
-  top: 0;
-  z-index: 7;
-  border-radius: 0;
-  background: var(--dsw-alias-bg-base);
-}
-
-/* A fenced code block in the summary pins its banner at the scrollport top,
-   where this pinned toggle already sits, and the toggle's band covers the
-   banner's Copy control. Stop the banner below the toggle instead, on the same
-   measurement the toggle's own height uses. This rule beats CodeBlock's
-   `.bannerWrap { top: 0 }` by specificity (0,2,0 against 0,1,0), not by
-   declaration order: the two sheets load in their own packages. */
-.compactionBody :has(> [data-code-block-banner]) {
-  top: var(--dsh-compaction-header-height);
-}
-
-/* Pinned, the toggle needs an opaque hover fill: the default translucent hover
-   token below would let the scrolling prose show through the moment the pointer
-   lands on the toggle to collapse it. */
-@media (hover: hover) {
-  .compactionRow:has(.compactionBody) .compactionButton:hover {
-    background: var(--dsw-alias-interactive-bg-hover-solid);
-  }
 }
 
 .compactionButton:not(:disabled) {
@@ -170,14 +129,14 @@
 }
 
 .compactionContextIcon,
-.compactionDisclosureIcon {
+.compactionOpenIcon {
   display: inline-flex;
   grid-area: 1 / 1;
   align-items: center;
   justify-content: center;
 }
 
-.compactionDisclosureIcon {
+.compactionOpenIcon {
   opacity: 0;
 }
 
@@ -191,12 +150,12 @@
   }
 }
 
-.compactionButton:not(:disabled):focus-visible .compactionDisclosureIcon {
+.compactionButton:not(:disabled):focus-visible .compactionOpenIcon {
   opacity: 1;
 }
 
 @media (hover: hover) {
-  .compactionButton:not(:disabled):hover .compactionDisclosureIcon {
+  .compactionButton:not(:disabled):hover .compactionOpenIcon {
     opacity: 1;
   }
 }
@@ -228,81 +187,65 @@
   white-space: nowrap;
 }
 
-.compactionBody {
-  /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
-  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-}
-
-.retryRow {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
-}
-
-.retrySummary {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  max-width: 100%;
-  padding: 2px 0;
-  gap: 7px;
-  border-radius: var(--dsw-radius-sm);
-  color: inherit;
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-
-.retrySummary::-webkit-details-marker {
-  display: none;
-}
-
-.retrySummary::after {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-right: 2px;
-  border-right: 1.5px solid currentcolor;
-  border-bottom: 1.5px solid currentcolor;
-  content: '';
-  transform: rotate(-45deg);
-  transition: transform 120ms ease;
-}
-
-@media (hover: hover) {
-  .retrySummary:hover {
-    color: var(--dsw-alias-label-secondary);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .compactionButton {
     transition: none;
   }
 }
 
-.retrySummary:focus-visible {
-  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
+/* The retry row matches its neighbours: step rows (secondary size) when the
+   Turn shows its step runs flat, and group headers (body size) when it shows
+   them grouped. It keeps the 24px line, but its status wraps in a narrow column
+   instead of clipping: the row grows from its single-line height and the glyph
+   stays on the first line. */
+[data-disclosure-row].retryRow {
+  height: auto;
+  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  align-items: flex-start;
 }
 
-.retryText {
+[data-disclosure-row] .retryLeading {
+  margin-top: 4px;
+}
+
+[data-disclosure-row] .retryTitle {
+  flex: 0 1 auto;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
-.retryRow[open] .retrySummary::after {
-  transform: rotate(45deg);
+/* Title (attempt/maximum) · countdown, with the tool-row separator dot and summary type. */
+.retrySeparator {
+  flex: none;
+  align-self: center;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
 }
 
+.retryProgress {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+.retryBesideGroups [data-disclosure-row] .retryTitle,
+.retryBesideGroups .retryProgress {
+  font-size: var(--dsh-content-font-size, 14px);
+}
+
+/* Retry delay and failure under the expanded retry row, aligned with its title text. */
 .retryDetails {
   display: grid;
   gap: 2px;
-  margin-top: 3px;
-  padding-left: 14px;
+  margin-top: 2px;
+  padding-left: calc(22px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));

@@ -19,7 +19,7 @@ import {
   webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
-import { saveFailureShot } from './support.ts'
+import { saveFailureShot, startWithSessionPanelHidden } from './support.ts'
 
 const MODE = webSnapshotMode()
 const OVERLAY = fileURLToPath(new URL('../../../packages/experimental/webhook-github/examples/github-review/cordis.yml', import.meta.url))
@@ -107,9 +107,15 @@ describe.skipIf(MODE === 'record')('web e2e: GitHub ready-for-review', () => {
 
     browser = await chromium.launch()
     page = await browser.newPage({ viewport: { width: 1680, height: 1000 }, locale: 'en-US' })
+    await startWithSessionPanelHidden(page)
     await page.addInitScript(() => { localStorage.setItem('dsh.locale', 'en') })
     tripwire = watchConsole(page)
+    // Startup restoration opens a blank Session in the most recent Workspace it
+    // lists. It asks the Host for a default Workspace only after listing none,
+    // so the webhook Workspace must not be registered before that response.
+    const restored = page.waitForResponse(response => response.url().includes('/api/workspace/initializeDefault'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    expect((await restored).ok()).toBe(true)
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
   }, 60_000)
 
