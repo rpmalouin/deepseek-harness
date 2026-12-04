@@ -315,12 +315,7 @@ git merge upstream/master
 git push origin master
 ```
 
-Upstream tracking: this fork started from the upstream `master` line that later
-shipped as the `dsh-v0.1.0-rc.7` tag (2026-08-13) and was last synced to the
-`dsh-v0.2.2-rc.5` tag (2026-11-18, upstream `2e39e70496`) on 2026-11-20 — 10,205
-upstream commits and 18,688 files from base `dsh-v0.1.6-alpha.2`. The pre-sync
-fork tip stays reachable as tag `fork-presync-2026-11-20`. Add new upstream work
-by merging forward from `deepseek-ai/deepseek-harness`.
+Upstream tracking: this fork started from the upstream `master` line that later shipped as the `dsh-v0.1.0-rc.7` tag (2026-08-13) and was last synced to the `dsh-v0.2.3-alpha.3` tag (2026-11-28, upstream `841f76d3c5`) on 2026-12-03 — 1,858 upstream commits and 7,651 files past `dsh-v0.2.2-rc.5` (`2e39e70496`). The pre-sync fork tip stays reachable as tag `fork-presync-2026-12-03`. Add new upstream work by merging forward from `deepseek-ai/deepseek-harness`.
 
 The checkout uses the conventional remote names the commands above assume:
 `upstream` = `deepseek-ai/deepseek-harness` and `origin` = the `rpmalouin` fork, so
@@ -349,17 +344,9 @@ commit:
 3. `verify-md-wrap` requires **one physical line per prose paragraph**, in the
    fork's additions to `README.md` and `AGENTS.md` as much as anywhere else. A
    paragraph or list item continued on its next source line is a violation.
-4. `verify-doc-budgets` caps root `AGENTS.md` at 2100 words (2080 upstream).
-   Upstream's own file sits exactly at its 2080 target, so the fork's graph-first
-   standing order has no room inside it: that order stays a single sentence plus
-   a link to [`.agents/skills/explore-codebase`](.agents/skills/explore-codebase/SKILL.md),
-   and the manifest carries the extra words. `scripts/doc-budgets.manifest.json`
-   is now the second recurring conflict risk, alongside `.gitignore` — keep both
-   sides and re-apply the 2100 with its justification.
-5. `pnpm run doc-quick` is the build-free gate aggregate worth running after
-   resolving doc-level conflicts, and `pnpm run build` verifies the merged tree
-   after `pnpm install`.
+4. `verify-doc-budgets` caps root `AGENTS.md` at 2140 words (upstream's own ceiling is 2120 and its file sits at 2118). The fork's graph-first standing order has no room inside upstream's target: that order stays a single sentence plus a link to [`.agents/skills/explore-codebase`](.agents/skills/explore-codebase/SKILL.md), and the manifest carries upstream's ceiling plus the fork's 20 words. `scripts/doc-budgets.manifest.json` is now the second recurring conflict risk, alongside `.gitignore` — keep both sides and re-apply the 2140 with its justification.
+5. `pnpm run test:docs` (the `doc-quick` run-gates mode) is the build-free gate aggregate worth running after resolving doc-level conflicts, and `pnpm run build` verifies the merged tree after `pnpm install`.
 
-`.gitignore` is the only file with recurring conflict risk (upstream appends new
+`.gitignore` is the recurring conflict risk on the file level (upstream appends new
 entries; the fork appends its own at the end) — merge the hunk by keeping both
 sides rather than choosing one.
